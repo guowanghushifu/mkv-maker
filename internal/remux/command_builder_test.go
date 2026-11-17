@@ -2,9 +2,54 @@ package remux
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestBuildMKVMergeArgsWithResolvedSelectorsNormalizesChineseLanguages(t *testing.T) {
+	for _, tc := range []struct {
+		language string
+		want     string
+	}{
+		{language: "chi", want: "zh-Hans"},
+		{language: "zho", want: "zh-Hans"},
+		{language: "zh", want: "zh-Hans"},
+		{language: "zh-CN", want: "zh-Hans"},
+		{language: "zh-Hant", want: "zh-Hans"},
+		{language: "zh-Hans", want: "zh-Hans"},
+		{language: " CHI ", want: "zh-Hans"},
+		{language: " ZH-TW ", want: "zh-Hans"},
+		{language: "eng", want: "eng"},
+		{language: "jpn", want: "jpn"},
+		{language: "und", want: "und"},
+	} {
+		t.Run(tc.language, func(t *testing.T) {
+			draft := Draft{
+				OutputPath: "/remux/out.mkv",
+				SourcePath: "/tmp/intermediate.mkv",
+				Audio:      []AudioTrack{{SourceIndex: 0, Language: tc.language, Selected: true}},
+				Subtitles:  []SubtitleTrack{{SourceIndex: 0, Language: tc.language, Selected: true}},
+			}
+			args, err := BuildMKVMergeArgsWithResolvedSelectors(draft,
+				[]ResolvedTrackSelector{{SourceIndex: 0, TrackID: "3"}},
+				[]ResolvedTrackSelector{{SourceIndex: 0, TrackID: "7"}},
+			)
+			if err != nil {
+				t.Fatalf("BuildMKVMergeArgsWithResolvedSelectors returned error: %v", err)
+			}
+			var languages []string
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "--language" {
+					languages = append(languages, args[i+1])
+				}
+			}
+			if want := []string{"3:" + tc.want, "7:" + tc.want}; !slices.Equal(languages, want) {
+				t.Fatalf("expected language options %v, got %v", want, languages)
+			}
+		})
+	}
+}
 
 func TestBuildMKVMergeArgsIncludesTrackMetadata(t *testing.T) {
 	draft := Draft{

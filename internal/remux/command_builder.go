@@ -42,7 +42,7 @@ func BuildMKVMergeArgsWithResolvedSelectors(d Draft, audioSelectors, subtitleSel
 		}
 		audioTrackIDs = append(audioTrackIDs, audioSelector)
 		trackOrder = append(trackOrder, "0:"+audioSelector)
-		args = append(args, "--language", audioSelector+":"+track.Language)
+		args = append(args, "--language", audioSelector+":"+mkvmergeTrackLanguage(track.Language))
 		args = append(args, "--track-name", audioSelector+":"+track.Name)
 		defaultValue := "no"
 		if track.Default {
@@ -61,7 +61,7 @@ func BuildMKVMergeArgsWithResolvedSelectors(d Draft, audioSelectors, subtitleSel
 		}
 		subtitleTrackIDs = append(subtitleTrackIDs, subtitleSelector)
 		trackOrder = append(trackOrder, "0:"+subtitleSelector)
-		args = append(args, "--language", subtitleSelector+":"+track.Language)
+		args = append(args, "--language", subtitleSelector+":"+mkvmergeTrackLanguage(track.Language))
 		args = append(args, "--track-name", subtitleSelector+":"+track.Name)
 		defaultValue := "no"
 		if track.Default {
@@ -84,6 +84,14 @@ func BuildMKVMergeArgsWithResolvedSelectors(d Draft, audioSelectors, subtitleSel
 		args = append(args, inputPath)
 	}
 	return args, nil
+}
+
+func mkvmergeTrackLanguage(language string) string {
+	normalized := strings.ToLower(strings.TrimSpace(language))
+	if normalized == "chi" || normalized == "zho" || normalized == "zh" || strings.HasPrefix(normalized, "zh-") {
+		return "zh-Hans"
+	}
+	return language
 }
 
 func selectorsFromAudioTracks(tracks []AudioTrack) []ResolvedTrackSelector {
