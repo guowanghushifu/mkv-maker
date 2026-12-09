@@ -1152,3 +1152,66 @@ func TestBuildExecutionDraftRejectsMismatchedMakeMKVPlaylist(t *testing.T) {
 		t.Fatalf("expected mismatched playlist error, got %v", err)
 	}
 }
+
+func TestJobRunnerSkipsDateOverrideWhenExpireDateIsNil(t *testing.T) {
+	jobRunner := NewJobRunner(&stubRunner{})
+	root := t.TempDir()
+	stubBinary := filepath.Join(root, "makemkvcon")
+	logPath := filepath.Join(root, "invocations.log")
+	script := strings.Join([]string{
+		"#!/bin/sh",
+		"printf '%s\n' \"$0 $*\" >> \"" + logPath + "\"",
+		"if [ \"$1\" = \"info\" ]; then",
+		"  printf 'TINFO:4,16,0,\"00801\"\\n'",
+		"  exit 0",
+		"fi",
+		"if [ \"$3\" = \"mkv\" ]; then",
+		"  outdir=$6",
+		"  mkdir -p \"$outdir\"",
+		"  : > \"$outdir/title_t00.mkv\"",
+		"  exit 0",
+		"fi",
+		"exit 99",
+	}, "\n")
+	if err := os.WriteFile(stubBinary, []byte(script), 0o755); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	originalPath := makemkvconBinaryPath
+	makemkvconBinaryPath = stubBinary
+	defer func() {
+		makemkvconBinaryPath = originalPath
+	}()
+
+	nowCalled := false
+	setDateCalled := false
+	jobRunner.makeMKVDateOverride = makemkv.NewCommandDateOverride(nil).
+		WithNow(func() time.Time {
+			nowCalled = true
+			return time.Now()
+		}).
+		WithAfter(func(time.Duration) <-chan time.Time {
+			t.Fatal("did not expect restore timer when expireDate is nil")
+			return nil
+		}).
+		WithSetSystemDate(func(_ context.Context, _ time.Time) error {
+			setDateCalled = true
+			return nil
+		})
+
+	infoOutput, err := jobRunner.defaultRunMakeMKVInfo(context.Background(), "/bd_input/Disc/BDMV")
+	if err != nil {
+		t.Fatalf("defaultRunMakeMKVInfo returned error: %v", err)
+	}
+	if titleID, lookupErr := LookupMakeMKVTitleIDByPlaylist(infoOutput, "00801.MPLS"); lookupErr != nil || titleID != 4 {
+		t.Fatalf("expected robot info for playlist lookup, got titleID=%d err=%v output=%q", titleID, lookupErr, string(infoOutput))
+	}
+	if err := jobRunner.defaultRunMakeMKVMKV(context.Background(), "/bd_input/Disc/BDMV", 4, t.TempDir(), nil); err != nil {
+		t.Fatalf("defaultRunMakeMKVMKV returned error: %v", err)
+	}
+	if nowCalled {
+		t.Fatal("did not expect date comparison when expireDate is nil")
+	}
+	if setDateCalled {
+		t.Fatal("did not expect system date adjustment when expireDate is nil")
+	}
+}

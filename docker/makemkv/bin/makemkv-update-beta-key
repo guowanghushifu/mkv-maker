@@ -4,7 +4,8 @@ usage() {
     echo "usage: $(basename $0) CONFIG_FILE
 
 This script fetches the latest beta key and updates the MakeMKV configuration if
-needed.
+needed. When MAKEMKV_PAID_KEY is set, that key is written directly without
+fetching the beta key.
 
 Arguments:
   CONFIG_FILE         Location of the MakeMKV configuration file
@@ -24,6 +25,19 @@ if [ ! -f "$CONFIG_FILE" ]; then
     exit 1
 fi
 
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+SET_KEY_BIN="/opt/makemkv/bin/makemkv-set-key"
+if [ -x "$SCRIPT_DIR/makemkv-set-key" ]; then
+    SET_KEY_BIN="$SCRIPT_DIR/makemkv-set-key"
+fi
+
+PAID_KEY="$(printf '%s' "${MAKEMKV_PAID_KEY:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+if [ -n "$PAID_KEY" ]; then
+    echo "Using MAKEMKV_PAID_KEY from environment; skipping beta key lookup."
+    "$SET_KEY_BIN" "$PAID_KEY" "$CONFIG_FILE"
+    exit $?
+fi
+
 TMPFILE="$(mktemp)"
 wget --timeout 10 -qO "$TMPFILE" 'https://forum.makemkv.com/forum/viewtopic.php?f=5&t=1053'
 if [ "$?" -ne 0 ]; then
@@ -38,6 +52,6 @@ if [ -z "$BETA_KEY" ]; then
 fi
 rm "$TMPFILE"
 
-/opt/makemkv/bin/makemkv-set-key "$BETA_KEY" "$CONFIG_FILE"
+"$SET_KEY_BIN" "$BETA_KEY" "$CONFIG_FILE"
 
 exit $?

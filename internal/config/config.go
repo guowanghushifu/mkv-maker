@@ -15,6 +15,7 @@ type Config struct {
 	ListenAddr          string
 	RemuxTempDir        string
 	MakeMKVExpireDate   *time.Time
+	MakeMKVPaidKey      string
 	SessionMaxAge       int
 	SessionCookieSecure bool
 }
@@ -28,6 +29,7 @@ func Load() (Config, error) {
 		ListenAddr:          getenvDefault("LISTEN_ADDR", ":8080"),
 		RemuxTempDir:        getenvDefault("REMUX_TMP_DIR", "/remux_tmp"),
 		MakeMKVExpireDate:   getenvDate("MAKEMKV_EXPIRE_DATE"),
+		MakeMKVPaidKey:      strings.TrimSpace(os.Getenv("MAKEMKV_PAID_KEY")),
 		SessionMaxAge:       86400,
 		SessionCookieSecure: getenvBoolDefault("SESSION_COOKIE_SECURE", false),
 	}
@@ -35,6 +37,20 @@ func Load() (Config, error) {
 		return Config{}, errors.New("APP_PASSWORD is required")
 	}
 	return cfg, nil
+}
+
+// HasMakeMKVPaidKey reports whether a non-empty MakeMKV paid key is configured.
+func (c Config) HasMakeMKVPaidKey() bool {
+	return strings.TrimSpace(c.MakeMKVPaidKey) != ""
+}
+
+// EffectiveMakeMKVExpireDate returns nil when a paid key is configured so
+// callers skip expire-date checks and host clock adjustments.
+func (c Config) EffectiveMakeMKVExpireDate() *time.Time {
+	if c.HasMakeMKVPaidKey() {
+		return nil
+	}
+	return c.MakeMKVExpireDate
 }
 
 func getenvDefault(key, fallback string) string {

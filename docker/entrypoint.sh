@@ -34,10 +34,19 @@ fi
 
 touch "$CRON_LOG"
 
-echo "Refreshing MakeMKV beta key..."
-if ! /opt/makemkv/bin/makemkv-update-beta-key "$CONFIG_FILE"; then
-    echo "WARNING: failed to refresh MakeMKV beta key at startup" >&2
+PAID_KEY="$(printf '%s' "${MAKEMKV_PAID_KEY:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+if [ -n "$PAID_KEY" ]; then
+    echo "Applying MakeMKV paid key..."
+    if ! /opt/makemkv/bin/makemkv-update-beta-key "$CONFIG_FILE"; then
+        echo "WARNING: failed to apply MakeMKV paid key at startup" >&2
+    fi
+    echo "MAKEMKV_PAID_KEY is set; skipping MakeMKV beta key cron."
+else
+    echo "Refreshing MakeMKV beta key..."
+    if ! /opt/makemkv/bin/makemkv-update-beta-key "$CONFIG_FILE"; then
+        echo "WARNING: failed to refresh MakeMKV beta key at startup" >&2
+    fi
+    cron
 fi
 
-cron
 exec /app/server

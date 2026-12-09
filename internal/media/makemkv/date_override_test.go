@@ -152,3 +152,37 @@ func TestCommandDateOverrideIgnoresDateAdjustmentFailure(t *testing.T) {
 		t.Fatalf("expected exactly one failed rollback attempt, got %d", calls)
 	}
 }
+
+func TestCommandDateOverrideSkipsDateCheckAndAdjustmentWhenExpireDateIsNil(t *testing.T) {
+	override := NewCommandDateOverride(nil)
+	if override.ExpireDate() != nil {
+		t.Fatalf("expected nil expire date, got %v", override.ExpireDate())
+	}
+
+	nowCalled := false
+	override = override.WithNow(func() time.Time {
+		nowCalled = true
+		return time.Now()
+	})
+	override = override.WithAfter(func(time.Duration) <-chan time.Time {
+		t.Fatal("did not expect restore timer when expireDate is nil")
+		return nil
+	})
+	override = override.WithSetSystemDate(func(_ context.Context, target time.Time) error {
+		t.Fatalf("did not expect date adjustment when expireDate is nil: %s", target.Format(time.RFC3339))
+		return nil
+	})
+
+	result, err := RunWithCommandDateOverride(override, context.Background(), func(context.Context) (string, error) {
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if result != "ok" {
+		t.Fatalf("expected result ok, got %q", result)
+	}
+	if nowCalled {
+		t.Fatal("did not expect current clock check when expireDate is nil")
+	}
+}

@@ -100,6 +100,14 @@ func (m *Manager) SetMakeMKVExpireDate(expireDate *time.Time) {
 	m.executor.makeMKVDateOverride = makemkv.NewCommandDateOverride(expireDate)
 }
 
+// MakeMKVExpireDate returns the effective expiration date configured on the job executor.
+func (m *Manager) MakeMKVExpireDate() *time.Time {
+	if m == nil || m.executor == nil {
+		return nil
+	}
+	return m.executor.makeMKVDateOverride.ExpireDate()
+}
+
 func (m *Manager) Start(req StartRequest) (Task, error) {
 	if m == nil {
 		return Task{}, ErrTaskNotFound

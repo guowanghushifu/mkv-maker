@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/guowanghushifu/mkv-maker/internal/config"
 )
@@ -82,4 +83,55 @@ func withPassword(req *http.Request, body string) *http.Request {
 	req.Header.Set("Content-Type", "application/json")
 	req.Body = io.NopCloser(strings.NewReader(body))
 	return req
+}
+
+func TestNewDisablesMakeMKVDateOverrideWhenPaidKeyIsSet(t *testing.T) {
+	expireDate := time.Date(2026, 4, 11, 0, 0, 0, 0, time.UTC)
+	application, err := New(config.Config{
+		AppPassword:       "secret",
+		InputDir:          t.TempDir(),
+		OutputDir:         t.TempDir(),
+		DataDir:           t.TempDir(),
+		MakeMKVExpireDate: &expireDate,
+		MakeMKVPaidKey:    "M-paid-key",
+		SessionMaxAge:     3600,
+	})
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = application.Close()
+	})
+
+	if application.playlistInspector.ExpireDate != nil {
+		t.Fatalf("expected playlist inspector ExpireDate to be nil when paid key is set, got %v", application.playlistInspector.ExpireDate)
+	}
+	if got := application.remuxManager.MakeMKVExpireDate(); got != nil {
+		t.Fatalf("expected remux manager MakeMKVExpireDate to be nil when paid key is set, got %v", got)
+	}
+}
+
+func TestNewKeepsMakeMKVDateOverrideWhenPaidKeyIsUnset(t *testing.T) {
+	expireDate := time.Date(2026, 4, 11, 0, 0, 0, 0, time.UTC)
+	application, err := New(config.Config{
+		AppPassword:       "secret",
+		InputDir:          t.TempDir(),
+		OutputDir:         t.TempDir(),
+		DataDir:           t.TempDir(),
+		MakeMKVExpireDate: &expireDate,
+		SessionMaxAge:     3600,
+	})
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = application.Close()
+	})
+
+	if application.playlistInspector.ExpireDate == nil || !application.playlistInspector.ExpireDate.Equal(expireDate) {
+		t.Fatalf("expected playlist inspector ExpireDate %v, got %v", expireDate, application.playlistInspector.ExpireDate)
+	}
+	if got := application.remuxManager.MakeMKVExpireDate(); got == nil || !got.Equal(expireDate) {
+		t.Fatalf("expected remux manager MakeMKVExpireDate %v, got %v", expireDate, got)
+	}
 }

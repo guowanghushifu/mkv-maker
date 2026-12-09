@@ -54,6 +54,11 @@ func (o CommandDateOverride) IsConfigured() bool {
 	return o.expireDate != nil || o.now != nil || o.since != nil || o.after != nil || o.setSystemDate != nil || o.restoreTimeout != 0
 }
 
+// ExpireDate returns the configured expiration date, or nil when disabled.
+func (o CommandDateOverride) ExpireDate() *time.Time {
+	return o.expireDate
+}
+
 func RunWithCommandDateOverride[T any](o CommandDateOverride, ctx context.Context, run func(context.Context) (T, error)) (T, error) {
 	restore := o.begin(ctx)
 	result, err := run(ctx)
