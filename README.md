@@ -6,13 +6,13 @@
 - 必须提供 **BDInfo 文本** 来判断播放列表和音轨、字幕轨道名称。
 - 本软件使用了Makemkv来处理蓝光盘，但Makemkv隔段时间就会更新版本，老版本会过期，Beta Key也会过期，我会尽量跟随官方更新
 - Debian系统建议禁用默认的NTP同步服务，安装Chrony替代，否则Docker里面刚修改日期，systemd-timesyncd又把日期纠正了，导致makemkv认为版本过期： `sudo systemctl disable --now systemd-timesyncd && sudo apt update && sudo apt install -y chrony`
-- remux输出目录空间约束：如果处理UHD蓝光盘，建议预留200GB空间；需要先用makemkv生成一个临时中间文件，再二次裁剪为目标文件，过程中需要占用两份空间。
+- remux输出目录空间约束：如果处理UHD蓝光盘，建议在 `/remux` 预留约100GB空间即可；新版通过 MakeMKV `guiserver` 单遍直出并原地写入元数据，无需先在 `/remux_tmp` 生成中间文件，不再占用两份空间。
 
 ## Docker运行
 
 服务端使用以下环境变量：
 - `APP_PASSWORD`（必填）：Web 应用登录密码
-- `MAKEMKV_EXPIRE_DATE`（默认：`Dockerfile中指定`）：如果设置为有效的 `YYYY-MM-DD`，且当前系统日期晚于该日期，在执行 `makemkvcon info` / `makemkvcon mkv` 前，临时把系统日期调整到过期日期前30天；命令运行满 10 秒后会恢复正常日期。此环境变量主要是为了解决Makemkv版本和Beta Key过期的问题，如果你不需要这个功能，你可以设置为2099-01-01，这样不会触发调整日期。
+- `MAKEMKV_EXPIRE_DATE`（默认：`Dockerfile中指定`）：如果设置为有效的 `YYYY-MM-DD`，且当前系统日期晚于该日期，在启动 `makemkvcon`（含 `guiserver` 会话与 CLI 命令）前，临时把系统日期调整到过期日期前 1 个月；命令启动满 10 秒后（或提前结束时）会恢复正常日期。此环境变量主要是为了解决Makemkv版本和Beta Key过期的问题，如果你不需要这个功能，你可以设置为2099-01-01，这样不会触发调整日期。
 - `MAKEMKV_PAID_KEY`（默认：不设置）：MakeMKV 付费注册码。设置后，容器启动时直接将该 Key 写入 `/config/settings.conf`，跳过论坛 Beta Key 获取与定时刷新任务；后端调用 `makemkvcon` 时也会忽略 `MAKEMKV_EXPIRE_DATE`，不再比较过期时间或修改宿主机系统日期。
 - `SESSION_COOKIE_SECURE`（默认：`0`）：是否为登录会话写入 `Secure` Cookie；通过 HTTPS 或反向代理访问时可显式设为 `1`
 
@@ -34,11 +34,12 @@ services:
       - seccomp=unconfined         # 某些 Docker 默认 seccomp 会拦截 date/settimeofday
     volumes:
       - ./data:/app/data           # 日志目录
-      - ./config:/config           # MakeMKV 配置目录，包含 /config/settings.conf
+      - ./config:/config           # MakeMKV 配置目录，包含 /config/settings.conf 与 /config/data/*.mmcp.xml
       - /dld:/bd_input:rshared     # 蓝光盘目录与 ISO 文件目录
       - /remux:/remux              # remux输出目录
-      - /remux_tmp:/remux_tmp      # makemkv的临时工作目录，⚠️ 必须指向空目录
 ```
+
+> 说明：单遍直出将工作临时目录直接建在 `/remux` 同分区内，旧版的 `/remux_tmp` 挂载与 `REMUX_TMP_DIR` 环境变量已废弃（仅作可选的向后兼容保留，不再需要配置）。
 
 ## Docker构建和运行（本地测试使用，普通用户忽略）
 

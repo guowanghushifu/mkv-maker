@@ -2,15 +2,21 @@
 set -eu
 
 CONFIG_DIR=/config
+DATA_DIR=/config/data
 CONFIG_FILE=/config/settings.conf
 CONFIG_LINK=/config/.MakeMKV
 DEFAULTS_FILE=/defaults/settings.conf
 NOCORE_PROFILE=/config/nocore.mmcp.xml
+DATA_NOCORE_PROFILE=/config/data/nocore.mmcp.xml
 DEFAULT_NOCORE_PROFILE=/defaults/nocore.mmcp.xml
+DATA_GUISERVER_PROFILE=/config/data/guiserver-direct.mmcp.xml
+DEFAULT_GUISERVER_PROFILE=/defaults/guiserver-direct.mmcp.xml
 CRON_LOG=/var/log/makemkv-beta-key.log
-REMUX_TMP_DIR=${REMUX_TMP_DIR:-/remux_tmp}
 
-mkdir -p "$CONFIG_DIR" /config/data "$REMUX_TMP_DIR"
+mkdir -p "$CONFIG_DIR" "$DATA_DIR"
+if [ -n "${REMUX_TMP_DIR:-}" ]; then
+    mkdir -p "$REMUX_TMP_DIR" || echo "WARNING: failed to prepare optional REMUX_TMP_DIR: $REMUX_TMP_DIR" >&2
+fi
 
 if [ ! -s "$CONFIG_FILE" ]; then
     cp "$DEFAULTS_FILE" "$CONFIG_FILE"
@@ -19,6 +25,12 @@ fi
 if [ ! -s "$NOCORE_PROFILE" ]; then
     cp "$DEFAULT_NOCORE_PROFILE" "$NOCORE_PROFILE"
 fi
+
+if [ ! -s "$DATA_NOCORE_PROFILE" ]; then
+    cp "$DEFAULT_NOCORE_PROFILE" "$DATA_NOCORE_PROFILE"
+fi
+
+cp -f "$DEFAULT_GUISERVER_PROFILE" "$DATA_GUISERVER_PROFILE"
 
 if [ -L "$CONFIG_LINK" ]; then
     if [ "$(readlink "$CONFIG_LINK")" != "$CONFIG_DIR" ]; then

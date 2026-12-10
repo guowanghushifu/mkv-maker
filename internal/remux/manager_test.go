@@ -2,12 +2,15 @@ package remux
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 )
 
 type stubRunner struct {
@@ -258,8 +261,29 @@ func TestManagerStartRejectsWhenJobAlreadyRunning(t *testing.T) {
 
 func TestManagerCurrentReturnsRunningAndLatestLog(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	manager := NewManager(&stubRunner{output: "mkvmerge progress", wait: 100 * time.Millisecond})
+	manager := NewManager(nil)
 	defer manager.Close()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	manager.executor.runMakeMKVDirect = func(ctx context.Context, _ Draft, workDir string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		if onOutput != nil {
+			onOutput("guiserver progress\n")
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulTempOutput(filepath.Join(workDir, "Nightcrawler.mkv")); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	}
+	manager.executor.runPropEdit = func(context.Context, string, PropEditSpec, func(string)) error {
+		return nil
+	}
 
 	task, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
@@ -274,6 +298,7 @@ func TestManagerCurrentReturnsRunningAndLatestLog(t *testing.T) {
 	if task.Status != "running" {
 		t.Fatalf("expected running status, got %q", task.Status)
 	}
+	<-started
 
 	current, err := manager.Current()
 	if err != nil {
@@ -281,6 +306,15 @@ func TestManagerCurrentReturnsRunningAndLatestLog(t *testing.T) {
 	}
 	if current.ID != task.ID {
 		t.Fatalf("expected current id %q, got %q", task.ID, current.ID)
+	}
+	if current.Status != "running" {
+		t.Fatalf("expected current status running, got %q", current.Status)
+	}
+
+	close(release)
+	done := waitForTerminalTask(t, manager)
+	if done.Status != "succeeded" {
+		t.Fatalf("expected succeeded status, got %q (%s)", done.Status, done.Message)
 	}
 }
 
@@ -913,6 +947,118 @@ func TestManagerProgressUpdatesFromSplitMakeMKVSavingChunks(t *testing.T) {
 	}
 }
 
+func TestManagerDirectProgressUpdatesTaskProgressPercentClampedAndMonotonic(t *testing.T) {
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	manager := NewManagerWithTempDir(nil, "")
+	defer manager.Close()
+
+	step1 := make(chan struct{})
+	step2 := make(chan struct{})
+	release := make(chan struct{})
+	manager.executor.runMakeMKVDirect = func(ctx context.Context, _ Draft, workDir string, _ func(string), onProgress func(int)) (guiserver.ApplyResult, error) {
+		onProgress(ScaleDirectProgress(16384, guiserver.ProgressMaxValue)) // 25%
+		close(step1)
+		<-step2
+		onProgress(ScaleDirectProgress(9830, guiserver.ProgressMaxValue))  // ~15% (must not regress!)
+		onProgress(ScaleDirectProgress(90000, guiserver.ProgressMaxValue)) // clamped 100%
+		onProgress(-10)                                                    // clamped 0 (must not regress!)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulTempOutput(filepath.Join(workDir, "Nightcrawler.mkv")); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	}
+	manager.executor.runPropEdit = func(context.Context, string, PropEditSpec, func(string)) error {
+		return nil
+	}
+
+	task, err := manager.Start(StartRequest{
+		SourceName:   "Nightcrawler Disc",
+		OutputName:   "Nightcrawler.mkv",
+		OutputPath:   outputPath,
+		PlaylistName: "00800.MPLS",
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
+	})
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	if !strings.HasPrefix(task.CommandPreview, "makemkvcon guiserver A0001+std\n") {
+		t.Fatalf("expected direct guiserver command preview, got %q", task.CommandPreview)
+	}
+
+	<-step1
+	current, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current returned error: %v", err)
+	}
+	if current.ProgressPercent != 25 {
+		t.Fatalf("expected direct progress 25, got %d", current.ProgressPercent)
+	}
+
+	close(step2)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		current, err = manager.Current()
+		if err == nil && current.ProgressPercent == 100 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if current.ProgressPercent != 100 {
+		t.Fatalf("expected clamped monotonic progress 100 while running, got %d", current.ProgressPercent)
+	}
+
+	close(release)
+	done := waitForTerminalTask(t, manager)
+	if done.Status != "succeeded" || done.ProgressPercent != 100 {
+		t.Fatalf("expected terminal succeeded/100, got %+v", done)
+	}
+}
+
+func TestManagerDirectProgressRetainsLastPercentOnFailureAndIgnoresLateUpdates(t *testing.T) {
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	manager := NewManagerWithTempDir(nil, "")
+	defer manager.Close()
+
+	manager.executor.runMakeMKVDirect = func(_ context.Context, _ Draft, _ string, _ func(string), onProgress func(int)) (guiserver.ApplyResult, error) {
+		onProgress(ScaleDirectProgress(27526, guiserver.ProgressMaxValue)) // 42%
+		return guiserver.ApplyResult{}, errors.New("guiserver save failed")
+	}
+
+	_, err := manager.Start(StartRequest{
+		SourceName:   "Nightcrawler Disc",
+		OutputName:   "Nightcrawler.mkv",
+		OutputPath:   outputPath,
+		PlaylistName: "00800.MPLS",
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
+	})
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	done := waitForTerminalTask(t, manager)
+	if done.Status != "failed" {
+		t.Fatalf("expected failed status, got %q", done.Status)
+	}
+	if done.ProgressPercent != 42 {
+		t.Fatalf("expected last direct progress 42 on failure, got %d", done.ProgressPercent)
+	}
+
+	// Calling updateDirectProgress after completion must not mutate finished state.
+	manager.updateDirectProgress(99)
+	after, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current returned error: %v", err)
+	}
+	if after.ProgressPercent != 42 {
+		t.Fatalf("expected terminal progress to stay 42, got %d", after.ProgressPercent)
+	}
+}
+
 func waitForTerminalTask(t *testing.T, manager *Manager) Task {
 	t.Helper()
 
@@ -929,25 +1075,68 @@ func waitForTerminalTask(t *testing.T, manager *Manager) Task {
 }
 
 func validPayloadJSON(sourceName, sourcePath, playlistName, outputPath string) string {
-	return `{
-		"source":{"name":"` + sourceName + `","path":"` + sourcePath + `","type":"bdmv"},
-		"bdinfo":{"playlistName":"` + playlistName + `"},
-		"draft":{
-			"playlistName":"` + playlistName + `",
-			"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-			"audio":[],
-			"subtitles":[],
-			"makemkv":{"playlistName":"` + playlistName + `","titleId":4,"audio":[],"subtitles":[]}
+	sourceType := "bdmv"
+	if strings.EqualFold(filepath.Ext(strings.TrimSpace(sourcePath)), ".iso") {
+		sourceType = "iso"
+	}
+	payload := map[string]any{
+		"source": map[string]any{
+			"name": sourceName,
+			"path": sourcePath,
+			"type": sourceType,
 		},
-		"outputPath":"` + outputPath + `"
-	}`
+		"bdinfo": map[string]any{
+			"playlistName": playlistName,
+		},
+		"draft": map[string]any{
+			"playlistName": playlistName,
+			"video": map[string]any{
+				"name":       "Main Video",
+				"codec":      "HEVC",
+				"resolution": "2160p",
+			},
+			"audio":     []any{},
+			"subtitles": []any{},
+			"makemkv": map[string]any{
+				"playlistName": playlistName,
+				"titleId":      4,
+				"audio":        []any{},
+				"subtitles":    []any{},
+			},
+		},
+		"outputPath": outputPath,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
 }
 
 func validIntermediatePayloadJSON(sourceName, sourcePath, playlistName, outputPath string) string {
-	return `{
-		"source":{"name":"` + sourceName + `","path":"` + sourcePath + `"},
-		"bdinfo":{"playlistName":"` + playlistName + `"},
-		"draft":{"playlistName":"` + playlistName + `","video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},"audio":[],"subtitles":[]},
-		"outputPath":"` + outputPath + `"
-	}`
+	payload := map[string]any{
+		"source": map[string]any{
+			"name": sourceName,
+			"path": sourcePath,
+		},
+		"bdinfo": map[string]any{
+			"playlistName": playlistName,
+		},
+		"draft": map[string]any{
+			"playlistName": playlistName,
+			"video": map[string]any{
+				"name":       "Main Video",
+				"codec":      "HEVC",
+				"resolution": "2160p",
+			},
+			"audio":     []any{},
+			"subtitles": []any{},
+		},
+		"outputPath": outputPath,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
 }

@@ -9,13 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
+	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 )
 
 const missingMakeMKVTitleID = -1
@@ -25,17 +25,19 @@ type CommandRunner interface {
 }
 
 type JobRunner struct {
-	runner                       CommandRunner
-	renameOutput                 func(tempPath, finalPath string) error
-	inspectIntermediateTrackJSON func(ctx context.Context, path string) ([]byte, error)
-	runMakeMKVInfo               func(ctx context.Context, sourcePath string) ([]byte, error)
-	runMakeMKVMKV                func(ctx context.Context, sourcePath string, titleID int, tempDir string, onOutput func(string)) error
-	tempDir                      func() string
-	cleanTempDir                 func(path string) error
-	locateIntermediateMKV        func(tempDir string) (string, error)
-	onCommandPreview             func(string)
-	buildMKVMergeArgs            func(ctx context.Context, draft Draft) ([]string, error)
-	makeMKVDateOverride          makemkv.CommandDateOverride
+	runner                CommandRunner
+	renameOutput          func(tempPath, finalPath string) error
+	tempDir               func() string
+	createWorkDir         func(outputPath string) (string, error)
+	cleanWorkDir          func(workDir string) error
+	locateIntermediateMKV func(workDir string) (string, error)
+	runMakeMKVDirect      func(ctx context.Context, draft Draft, workDir string, onOutput func(string), onProgress func(int)) (guiserver.ApplyResult, error)
+	runPropEdit           func(ctx context.Context, mkvPath string, spec PropEditSpec, onOutput func(string)) error
+	onCommandPreview      func(string)
+	onProgress            func(int)
+	buildMKVMergeArgs     func(ctx context.Context, draft Draft) ([]string, error)
+	makeMKVDateOverride   makemkv.CommandDateOverride
+	makeMKVHomeDir        string
 }
 
 var makemkvconBinaryPath = "/opt/makemkv/bin/makemkvcon"
@@ -45,22 +47,41 @@ func NewJobRunner(runner CommandRunner) *JobRunner {
 		runner = MKVMergeRunner{}
 	}
 	jr := &JobRunner{
-		runner:       runner,
-		renameOutput: os.Rename,
-		tempDir:      defaultMakeMKVTempDir,
-		cleanTempDir: clearDirectoryContentsIfPresent,
+		runner:                runner,
+		renameOutput:          os.Rename,
+		createWorkDir:         defaultCreateWorkDir,
+		cleanWorkDir:          defaultCleanWorkDir,
+		locateIntermediateMKV: defaultLocateIntermediateMKV,
+		runPropEdit:           defaultRunPropEdit,
+		makeMKVDateOverride:   makemkv.NewCommandDateOverride(nil),
+		makeMKVHomeDir:        "/config",
 	}
-	jr.makeMKVDateOverride = makemkv.NewCommandDateOverride(nil)
-	jr.inspectIntermediateTrackJSON = jr.defaultInspectIntermediateTrackJSON
-	jr.runMakeMKVInfo = jr.defaultRunMakeMKVInfo
-	jr.runMakeMKVMKV = jr.defaultRunMakeMKVMKV
-	jr.locateIntermediateMKV = defaultLocateIntermediateMKV
+	jr.runMakeMKVDirect = jr.defaultRunMakeMKVDirect
 	jr.buildMKVMergeArgs = jr.defaultBuildMKVMergeArgs
 	return jr
 }
 
 func (r *JobRunner) Execute(ctx context.Context, req StartRequest, onOutput func(string)) (string, bool, error) {
-	if r == nil || r.runner == nil {
+	if r == nil {
+		return "", false, errors.New("runner is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	draft, err := r.BuildExecutionDraft(req)
+	if err != nil {
+		return "", false, err
+	}
+
+	if strings.EqualFold(filepath.Ext(strings.TrimSpace(draft.SourcePath)), ".mkv") {
+		return r.executeMKVMerge(ctx, draft, onOutput)
+	}
+	return r.executeDirect(ctx, draft, onOutput)
+}
+
+func (r *JobRunner) executeMKVMerge(ctx context.Context, draft Draft, onOutput func(string)) (string, bool, error) {
+	if r.runner == nil {
 		return "", false, errors.New("runner is not configured")
 	}
 	emitDiagnostic := func(format string, args ...any) {
@@ -70,11 +91,6 @@ func (r *JobRunner) Execute(ctx context.Context, req StartRequest, onOutput func
 		onOutput(fmt.Sprintf(format, args...) + "\n")
 	}
 
-	draft, err := r.BuildExecutionDraft(req)
-	if err != nil {
-		return "", false, err
-	}
-
 	executionDraft := withTemporaryOutputPath(draft)
 	tempPath := executionDraft.OutputPath
 	if err := removeTemporaryOutput(tempPath); err != nil {
@@ -82,13 +98,11 @@ func (r *JobRunner) Execute(ctx context.Context, req StartRequest, onOutput func
 		return "", false, err
 	}
 
-	executionDraft, executionArgs, cleanupIntermediate, err := r.prepareExecutionDraft(ctx, executionDraft, onOutput)
-	cleanupIntermediateReason := "error"
-	if cleanupIntermediate != nil {
-		defer func() {
-			cleanupIntermediate(cleanupIntermediateReason)
-		}()
+	buildArgs := r.buildMKVMergeArgs
+	if buildArgs == nil {
+		buildArgs = r.defaultBuildMKVMergeArgs
 	}
+	executionArgs, err := buildArgs(ctx, executionDraft)
 	if err != nil {
 		return "", false, err
 	}
@@ -143,8 +157,160 @@ func (r *JobRunner) Execute(ctx context.Context, req StartRequest, onOutput func
 		describeFileState(tempPath),
 		describeFileState(draft.OutputPath),
 	)
-	cleanupIntermediateReason = "success"
 	return output, streamed, nil
+}
+
+func (r *JobRunner) executeDirect(ctx context.Context, draft Draft, onOutput func(string)) (string, bool, error) {
+	if r.createWorkDir == nil {
+		return "", false, errors.New("work dir creator is not configured")
+	}
+	if r.runMakeMKVDirect == nil {
+		return "", false, errors.New("makemkv direct runner is not configured")
+	}
+	if r.locateIntermediateMKV == nil {
+		return "", false, errors.New("intermediate mkv locator is not configured")
+	}
+	if r.runPropEdit == nil {
+		return "", false, errors.New("mkvpropedit runner is not configured")
+	}
+
+	var outputMu sync.Mutex
+	var capturedOutput strings.Builder
+	var streamed atomic.Bool
+
+	forwardOutput := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		outputMu.Lock()
+		capturedOutput.WriteString(chunk)
+		outputMu.Unlock()
+		if onOutput != nil {
+			if strings.TrimSpace(chunk) != "" {
+				streamed.Store(true)
+			}
+			onOutput(chunk)
+		}
+	}
+	emitDiagnostic := func(format string, args ...any) {
+		forwardOutput(fmt.Sprintf(format, args...) + "\n")
+	}
+
+	r.emitCommandPreview(r.buildDirectCommandPreview(draft))
+
+	workDir, err := r.createWorkDir(draft.OutputPath)
+	if err != nil {
+		emitDiagnostic("create work dir failed finalOutput=%s err=%v", draft.OutputPath, err)
+		return capturedOutput.String(), streamed.Load(), err
+	}
+	if strings.TrimSpace(workDir) == "" {
+		return capturedOutput.String(), streamed.Load(), errors.New("created work dir path is empty")
+	}
+
+	cleanupReason := "error"
+	defer func() {
+		label := "after error"
+		if cleanupReason == "success" {
+			label = "after success"
+		}
+		emitDiagnostic(
+			"cleanup intermediate artifacts %s workDir=%s entriesBefore=%s",
+			label,
+			workDir,
+			describeDirEntries(workDir),
+		)
+		if r.cleanWorkDir != nil {
+			if cleanErr := r.cleanWorkDir(workDir); cleanErr != nil {
+				emitDiagnostic("cleanup intermediate artifacts failed workDir=%s err=%v", workDir, cleanErr)
+				return
+			}
+		}
+		emitDiagnostic(
+			"cleanup intermediate artifacts finished workDir=%s stateAfter=%s",
+			workDir,
+			describeFileState(workDir),
+		)
+	}()
+
+	emitDiagnostic(
+		"makemkv guiserver stage start sourcePath=%s playlist=%s workDir=%s finalOutput=%s",
+		makeMKVSourcePath(draft),
+		draft.Playlist,
+		workDir,
+		draft.OutputPath,
+	)
+	applyResult, err := r.runMakeMKVDirect(ctx, draft, workDir, forwardOutput, r.emitProgress)
+	if err != nil {
+		emitDiagnostic(
+			"makemkv guiserver stage failed workDir=%s entries=%s err=%v",
+			workDir,
+			describeDirEntries(workDir),
+			err,
+		)
+		return capturedOutput.String(), streamed.Load(), err
+	}
+	emitDiagnostic(
+		"makemkv guiserver stage completed workDir=%s entries=%s",
+		workDir,
+		describeDirEntries(workDir),
+	)
+
+	producedMKV, err := r.locateIntermediateMKV(workDir)
+	if err != nil {
+		emitDiagnostic(
+			"intermediate mkv locate failed workDir=%s entries=%s err=%v",
+			workDir,
+			describeDirEntries(workDir),
+			err,
+		)
+		return capturedOutput.String(), streamed.Load(), err
+	}
+
+	propEditSpec := buildPropEditSpec(applyResult)
+	if len(BuildMKVPropEditArgs(producedMKV, propEditSpec)) > 0 {
+		emitDiagnostic("mkvpropedit stage start path=%s", producedMKV)
+	}
+	if err := r.runPropEdit(ctx, producedMKV, propEditSpec, forwardOutput); err != nil {
+		emitDiagnostic("mkvpropedit stage failed path=%s err=%v", producedMKV, err)
+		return capturedOutput.String(), streamed.Load(), err
+	}
+
+	finalParent := filepath.Dir(strings.TrimSpace(draft.OutputPath))
+	if finalParent != "" {
+		if err := os.MkdirAll(finalParent, 0o755); err != nil {
+			emitDiagnostic("create output parent dir failed dir=%s err=%v", finalParent, err)
+			return capturedOutput.String(), streamed.Load(), err
+		}
+	}
+
+	emitDiagnostic(
+		"finalize output start tempOutput=%s finalOutput=%s tempState=%s finalState=%s",
+		producedMKV,
+		draft.OutputPath,
+		describeFileState(producedMKV),
+		describeFileState(draft.OutputPath),
+	)
+	if err := r.finalizeOutput(producedMKV, draft.OutputPath); err != nil {
+		emitDiagnostic(
+			"finalize output failed tempOutput=%s finalOutput=%s tempState=%s finalState=%s err=%v",
+			producedMKV,
+			draft.OutputPath,
+			describeFileState(producedMKV),
+			describeFileState(draft.OutputPath),
+			err,
+		)
+		return capturedOutput.String(), streamed.Load(), err
+	}
+	emitDiagnostic(
+		"finalize output completed tempOutput=%s finalOutput=%s tempState=%s finalState=%s",
+		producedMKV,
+		draft.OutputPath,
+		describeFileState(producedMKV),
+		describeFileState(draft.OutputPath),
+	)
+
+	cleanupReason = "success"
+	return capturedOutput.String(), streamed.Load(), nil
 }
 
 func (r *JobRunner) runCommand(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, bool, error) {
@@ -165,130 +331,252 @@ func (r *JobRunner) runCommand(ctx context.Context, draft Draft, args []string, 
 	return output, streamed.Load(), runErr
 }
 
-func (r *JobRunner) prepareExecutionDraft(ctx context.Context, draft Draft, onOutput func(string)) (Draft, []string, func(string), error) {
-	if strings.EqualFold(filepath.Ext(draft.SourcePath), ".mkv") {
-		args, err := r.defaultBuildMKVMergeArgs(ctx, draft)
-		return draft, args, nil, err
-	}
-	if r == nil {
-		return draft, nil, nil, nil
+func (r *JobRunner) defaultRunMakeMKVDirect(
+	ctx context.Context,
+	draft Draft,
+	workDir string,
+	onOutput func(string),
+	onProgress func(int),
+) (guiserver.ApplyResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
-	workingDir := defaultMakeMKVTempDir()
-	if r.tempDir != nil {
-		workingDir = strings.TrimSpace(r.tempDir())
+	openPath, err := guiserver.ResolveOpenFilePath(makeMKVSourcePath(draft))
+	if err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("resolve makemkv open path: %w", err)
 	}
-	if workingDir == "" {
-		workingDir = defaultMakeMKVTempDir()
+
+	homeDir := strings.TrimSpace(r.makeMKVHomeDir)
+	if homeDir == "" {
+		homeDir = "/config"
 	}
-	emitDiagnostic := func(format string, args ...any) {
+
+	var savingPhase atomic.Bool
+	emitLogLine := func(line string) {
 		if onOutput == nil {
 			return
 		}
-		onOutput(fmt.Sprintf(format, args...) + "\n")
-	}
-	cleanup := func(reason string) {
-		label := "after error"
-		if strings.EqualFold(strings.TrimSpace(reason), "success") {
-			label = "after success"
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			return
 		}
-		emitDiagnostic(
-			"cleanup intermediate artifacts %s tempDir=%s entriesBefore=%s",
-			label,
-			workingDir,
-			describeDirEntries(workingDir),
-		)
-		if r.cleanTempDir != nil {
-			if err := r.cleanTempDir(workingDir); err != nil {
-				emitDiagnostic("cleanup intermediate artifacts failed tempDir=%s err=%v", workingDir, err)
+		onOutput(normalizeLogChunk(trimmed))
+	}
+
+	client, err := guiserver.Open(ctx, guiserver.Config{
+		Binary:       makemkvconBinaryPath,
+		HomeDir:      homeDir,
+		DateOverride: r.makeMKVDateOverride,
+		OnLog:        emitLogLine,
+		OnProgress: func(current, total int) {
+			if total <= 0 || !savingPhase.Load() {
+				return
+			}
+			if onProgress != nil {
+				onProgress(ScaleDirectProgress(current, total))
+			}
+		},
+	})
+	if err != nil {
+		return guiserver.ApplyResult{}, err
+	}
+	defer func() {
+		_ = client.Close()
+	}()
+
+	if err := client.UpdateAvailableDrives(ctx, 0); err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("initialize makemkv drives: %w", err)
+	}
+
+	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("enable makemkv expert mode: %w", err)
+	}
+
+	if err := client.OpenFile(ctx, openPath, 0); err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("open source %q: %w", openPath, err)
+	}
+
+	selectDirectProfile(ctx, client, emitLogLine)
+	if err := ctx.Err(); err != nil {
+		return guiserver.ApplyResult{}, err
+	}
+
+	coll, err := guiserver.HydrateCollection(ctx, client)
+	if err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("hydrate makemkv title collection: %w", err)
+	}
+
+	targetTitle, targetIdx, err := resolveDirectTargetTitle(coll, draft)
+	if err != nil {
+		return guiserver.ApplyResult{}, err
+	}
+
+	spec, err := buildDirectExportSpec(draft, targetTitle, targetIdx)
+	if err != nil {
+		return guiserver.ApplyResult{}, err
+	}
+
+	applyResult, err := guiserver.ApplyExportSelection(ctx, client, coll, spec)
+	if err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("apply makemkv export selection: %w", err)
+	}
+
+	if err := client.SetOutputFolder(ctx, workDir); err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("set makemkv output folder: %w", err)
+	}
+
+	savingPhase.Store(true)
+	if err := client.SaveAllSelectedTitlesToMkv(ctx); err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("save mkv via makemkv guiserver: %w", err)
+	}
+
+	if err := client.Close(); err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("close makemkv guiserver session: %w", err)
+	}
+	return applyResult, nil
+}
+
+func selectDirectProfile(ctx context.Context, client *guiserver.Client, emitLog func(string)) {
+	profiles, current, err := client.ListProfiles(ctx)
+	if err != nil {
+		if emitLog != nil {
+			emitLog(fmt.Sprintf("warning: could not list MakeMKV profiles: %v; using active profile", err))
+		}
+		return
+	}
+	for _, target := range []string{"MKV Maker Direct", "Keep All But No Core"} {
+		for idx, name := range profiles {
+			if strings.EqualFold(strings.TrimSpace(name), target) {
+				if idx == current {
+					return
+				}
+				if _, _, err := client.SetProfile(ctx, idx); err != nil && emitLog != nil {
+					emitLog(fmt.Sprintf("warning: could not select MakeMKV profile %q: %v; using active profile", target, err))
+				}
 				return
 			}
 		}
-		emitDiagnostic(
-			"cleanup intermediate artifacts finished tempDir=%s entriesAfter=%s",
-			workingDir,
-			describeDirEntries(workingDir),
-		)
 	}
-	if r.cleanTempDir != nil {
-		if err := r.cleanTempDir(workingDir); err != nil {
-			return Draft{}, nil, cleanup, err
-		}
+	if emitLog != nil {
+		emitLog(fmt.Sprintf("warning: could not select MakeMKV profile \"MKV Maker Direct\" or \"Keep All But No Core\" (available=%v); using active profile", profiles))
 	}
-	if err := os.MkdirAll(workingDir, 0o755); err != nil {
-		return Draft{}, nil, cleanup, err
-	}
+}
 
-	if r.runMakeMKVInfo == nil {
-		return Draft{}, nil, cleanup, errors.New("makemkv info runner is not configured")
-	}
-	robotOutput, err := r.runMakeMKVInfo(ctx, makeMKVSourcePath(draft))
-	if err != nil {
-		return Draft{}, nil, cleanup, err
-	}
-	playlistName := draft.Playlist
-	if playlistName == "" {
-		playlistName = filepath.Base(strings.TrimSpace(draft.SourcePath))
-	}
-	titleID := draft.MakeMKV.TitleID
-	if titleID < 0 {
-		titleID, err = LookupMakeMKVTitleIDByPlaylist(robotOutput, playlistName)
+func resolveDirectTargetTitle(coll guiserver.TitleCollection, draft Draft) (guiserver.Title, int, error) {
+	if strings.TrimSpace(draft.Playlist) != "" {
+		title, err := guiserver.FindTitleByPlaylist(coll, draft.Playlist)
 		if err != nil {
-			return Draft{}, nil, cleanup, err
+			return guiserver.Title{}, -1, err
 		}
-	}
-	emitDiagnostic(
-		"makemkv stage start sourcePath=%s makeMKVSource=%s playlist=%s titleID=%d tempDir=%s",
-		makeMKVSourcePath(draft),
-		makeMKVSourceArg(makeMKVSourcePath(draft)),
-		playlistName,
-		titleID,
-		workingDir,
-	)
-	if r.runMakeMKVMKV == nil {
-		return Draft{}, nil, cleanup, errors.New("makemkv mkv runner is not configured")
-	}
-	if err := r.runMakeMKVMKV(ctx, makeMKVSourcePath(draft), titleID, workingDir, onOutput); err != nil {
-		return Draft{}, nil, cleanup, err
-	}
-	emitDiagnostic(
-		"makemkv stage completed tempDir=%s entries=%s",
-		workingDir,
-		describeDirEntries(workingDir),
-	)
-	if r.locateIntermediateMKV == nil {
-		return Draft{}, nil, cleanup, errors.New("intermediate mkv locator is not configured")
-	}
-	intermediatePath, err := r.locateIntermediateMKV(workingDir)
-	if err != nil {
-		emitDiagnostic(
-			"intermediate mkv locate failed tempDir=%s entries=%s err=%v",
-			workingDir,
-			describeDirEntries(workingDir),
-			err,
-		)
-		return Draft{}, nil, cleanup, err
-	}
-	if r.inspectIntermediateTrackJSON == nil {
-		return Draft{}, nil, cleanup, errors.New("intermediate track inspector is not configured")
-	}
-	identifyJSON, err := r.inspectIntermediateTrackJSON(ctx, intermediatePath)
-	if err != nil {
-		return Draft{}, nil, cleanup, err
+		for i, candidate := range coll.Titles {
+			if candidate.Handle == title.Handle {
+				return title, i, nil
+			}
+		}
+		return title, title.Index, nil
 	}
 
-	secondPassDraft := draft
-	secondPassDraft.SourcePath = intermediatePath
-	audioSelectors, subtitleSelectors, err := BuildResolvedTrackSelectorsBySourceIndex(secondPassDraft, identifyJSON)
-	if err != nil {
-		return Draft{}, nil, cleanup, err
+	for i, candidate := range coll.Titles {
+		if candidate.Index == draft.MakeMKV.TitleID {
+			return candidate, i, nil
+		}
 	}
-	stageTwoArgs, err := BuildMKVMergeArgsWithResolvedSelectors(secondPassDraft, audioSelectors, subtitleSelectors)
-	if err != nil {
-		return Draft{}, nil, cleanup, err
+	if draft.MakeMKV.TitleID >= 0 && draft.MakeMKV.TitleID < len(coll.Titles) {
+		return coll.Titles[draft.MakeMKV.TitleID], draft.MakeMKV.TitleID, nil
 	}
-	r.emitCommandPreview(FormatCommandPreview("mkvmerge", stageTwoArgs))
-	return secondPassDraft, stageTwoArgs, cleanup, nil
+	return guiserver.Title{}, -1, fmt.Errorf("target title not found (playlist=%q titleId=%d)", draft.Playlist, draft.MakeMKV.TitleID)
+}
+
+func buildDirectExportSpec(draft Draft, targetTitle guiserver.Title, targetIdx int) (guiserver.ExportSpec, error) {
+	visibleAudio, visibleSubtitles := guiserver.CollectVisibleTracks(targetTitle)
+	tracks := make([]guiserver.TrackExportSpec, 0, len(draft.Audio)+len(draft.Subtitles))
+
+	for _, track := range draft.Audio {
+		if !track.Selected {
+			continue
+		}
+		if track.SourceIndex < 0 || track.SourceIndex >= len(visibleAudio) {
+			return guiserver.ExportSpec{}, fmt.Errorf("audio sourceIndex %d is out of range (visible=%d)", track.SourceIndex, len(visibleAudio))
+		}
+		vt := visibleAudio[track.SourceIndex]
+		trackIdx := vt.TrackIndex
+		name := track.Name
+		lang := track.Language
+		tracks = append(tracks, guiserver.TrackExportSpec{
+			Handle:     vt.Handle,
+			TrackIndex: &trackIdx,
+			Name:       &name,
+			Language:   &lang,
+			Default:    track.Default,
+		})
+	}
+
+	for _, track := range draft.Subtitles {
+		if !track.Selected {
+			continue
+		}
+		if track.SourceIndex < 0 || track.SourceIndex >= len(visibleSubtitles) {
+			return guiserver.ExportSpec{}, fmt.Errorf("subtitle sourceIndex %d is out of range (visible=%d)", track.SourceIndex, len(visibleSubtitles))
+		}
+		vt := visibleSubtitles[track.SourceIndex]
+		trackIdx := vt.TrackIndex
+		name := track.Name
+		lang := track.Language
+		tracks = append(tracks, guiserver.TrackExportSpec{
+			Handle:     vt.Handle,
+			TrackIndex: &trackIdx,
+			Name:       &name,
+			Language:   &lang,
+			Default:    track.Default,
+			Forced:     track.Forced,
+		})
+	}
+
+	var videoNamePtr *string
+	if strings.TrimSpace(draft.Video.Name) != "" {
+		videoName := draft.Video.Name
+		videoNamePtr = &videoName
+	}
+
+	return guiserver.ExportSpec{
+		Playlist:       strings.TrimSpace(draft.Playlist),
+		TitleIndex:     targetIdx,
+		OutputFileName: filepath.Base(strings.TrimSpace(draft.OutputPath)),
+		VideoName:      videoNamePtr,
+		Tracks:         tracks,
+	}, nil
+}
+
+func buildPropEditSpec(applyResult guiserver.ApplyResult) PropEditSpec {
+	spec := PropEditSpec{
+		VideoName: applyResult.VideoNameFallback,
+	}
+	if len(applyResult.Tracks) == 0 {
+		return spec
+	}
+
+	spec.Tracks = make([]PropEditTrackPatch, 0, len(applyResult.Tracks))
+	for _, tr := range applyResult.Tracks {
+		var lang string
+		if tr.NeedsPropEditChinese {
+			lang = "zh-Hans"
+		} else if tr.LangFallback != nil {
+			lang = *tr.LangFallback
+		}
+		patch := PropEditTrackPatch{
+			Selector: tr.Selector,
+			Language: lang,
+			Name:     tr.NameFallback,
+			Default:  tr.DefaultFallback,
+			Forced:   tr.ForcedFallback,
+		}
+		if patch.Language == "" && patch.Name == nil && patch.Default == nil && patch.Forced == nil {
+			continue
+		}
+		spec.Tracks = append(spec.Tracks, patch)
+	}
+	return spec
 }
 
 func (r *JobRunner) BuildExecutionDraft(req StartRequest) (Draft, error) {
@@ -310,72 +598,17 @@ func (r *JobRunner) emitCommandPreview(preview string) {
 	r.onCommandPreview(preview)
 }
 
-func (r *JobRunner) defaultInspectIntermediateTrackJSON(ctx context.Context, path string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "mkvmerge", "-J", path)
-	return cmd.Output()
-}
-
-func (r *JobRunner) defaultRunMakeMKVInfo(ctx context.Context, sourcePath string) ([]byte, error) {
-	return makemkv.RunWithCommandDateOverride(r.makeMKVDateOverride, ctx, func(runCtx context.Context) ([]byte, error) {
-		cmd := exec.CommandContext(runCtx, makemkvconBinaryPath, "info", makeMKVSourceArg(sourcePath), "--robot")
-		cmd.Env = append(os.Environ(), "HOME=/config")
-		return cmd.Output()
-	})
-}
-
-func (r *JobRunner) defaultRunMakeMKVMKV(ctx context.Context, sourcePath string, titleID int, tempDir string, onOutput func(string)) error {
-	_, err := makemkv.RunWithCommandDateOverride(r.makeMKVDateOverride, ctx, func(runCtx context.Context) (struct{}, error) {
-		cmd := exec.CommandContext(
-			runCtx,
-			makemkvconBinaryPath,
-			"--messages=-null",
-			"--progress=-stdout",
-			"mkv",
-			makeMKVSourceArg(sourcePath),
-			strconv.Itoa(titleID),
-			tempDir,
-			"--profile=/config/nocore.mmcp.xml",
-		)
-		cmd.Env = append(os.Environ(), "HOME=/config")
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return struct{}{}, err
-		}
-		stderr, err := cmd.StderrPipe()
-		if err != nil {
-			return struct{}{}, err
-		}
-		if err := cmd.Start(); err != nil {
-			return struct{}{}, err
-		}
-		forward := func(chunk string) {
-			if onOutput != nil {
-				onOutput(chunk)
-			}
-		}
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			streamOutput(stdout, forward)
-		}()
-		go func() {
-			defer wg.Done()
-			streamOutput(stderr, forward)
-		}()
-		waitErr := cmd.Wait()
-		wg.Wait()
-		return struct{}{}, waitErr
-	})
-	return err
-}
-
-func makeMKVSourceArg(path string) string {
-	trimmed := strings.TrimSpace(path)
-	if strings.EqualFold(filepath.Base(trimmed), "BDMV") {
-		return "file:" + filepath.Dir(trimmed)
+func (r *JobRunner) emitProgress(percent int) {
+	if r == nil || r.onProgress == nil {
+		return
 	}
-	return "file:" + trimmed
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 100 {
+		percent = 100
+	}
+	r.onProgress(percent)
 }
 
 func (r *JobRunner) CommandPreview(req StartRequest) (string, error) {
@@ -384,46 +617,72 @@ func (r *JobRunner) CommandPreview(req StartRequest) (string, error) {
 		return "", err
 	}
 
-	draft = withTemporaryOutputPath(draft)
-	if !strings.EqualFold(filepath.Ext(draft.SourcePath), ".mkv") {
-		workingDir := defaultMakeMKVTempDir()
-		if r != nil && r.tempDir != nil {
-			candidate := strings.TrimSpace(r.tempDir())
-			if candidate != "" {
-				workingDir = candidate
-			}
-		}
-		titleID := draft.MakeMKV.TitleID
-		if titleID < 0 {
-			if r == nil || r.runMakeMKVInfo == nil {
-				return "", errors.New("makemkv info runner is not configured")
-			}
-			robotOutput, err := r.runMakeMKVInfo(context.Background(), makeMKVSourcePath(draft))
-			if err != nil {
-				return "", err
-			}
-			titleID, err = LookupMakeMKVTitleIDByPlaylist(robotOutput, draft.Playlist)
-			if err != nil {
-				return "", err
-			}
-		}
-		args := []string{
-			"--messages=-null",
-			"--progress=-stdout",
-			"mkv",
-			makeMKVSourceArg(makeMKVSourcePath(draft)),
-			strconv.Itoa(titleID),
-			workingDir,
-			"--profile=/config/nocore.mmcp.xml",
-		}
-		return FormatCommandPreview("makemkvcon", args), nil
+	if !strings.EqualFold(filepath.Ext(strings.TrimSpace(draft.SourcePath)), ".mkv") {
+		return r.buildDirectCommandPreview(draft), nil
 	}
 
-	args, err := r.defaultBuildMKVMergeArgs(context.Background(), draft)
+	draft = withTemporaryOutputPath(draft)
+	buildArgs := r.defaultBuildMKVMergeArgs
+	if r != nil && r.buildMKVMergeArgs != nil {
+		buildArgs = r.buildMKVMergeArgs
+	}
+	args, err := buildArgs(context.Background(), draft)
 	if err != nil {
 		return "", err
 	}
 	return FormatCommandPreview("mkvmerge", args), nil
+}
+
+func (r *JobRunner) buildDirectCommandPreview(draft Draft) string {
+	_ = r
+	openPath := previewOpenFilePath(makeMKVSourcePath(draft))
+	args := []string{
+		"--open", openPath,
+	}
+	if playlist := strings.TrimSpace(draft.Playlist); playlist != "" {
+		args = append(args, "--playlist", playlist)
+	}
+	args = append(args, "--output", strings.TrimSpace(draft.OutputPath))
+	if draftHasChineseTracks(draft) {
+		args = append(args, "+ mkvpropedit zh-Hans")
+	}
+	return FormatCommandPreview("makemkvcon guiserver "+guiserver.ABIVersion+"+std", args)
+}
+
+func previewOpenFilePath(sourcePath string) string {
+	if resolved, err := guiserver.ResolveOpenFilePath(sourcePath); err == nil {
+		return resolved
+	}
+	cleaned := filepath.Clean(strings.TrimSpace(sourcePath))
+	ext := strings.ToLower(filepath.Ext(cleaned))
+	switch ext {
+	case ".iso", ".mkv":
+		return cleaned
+	case ".mpls":
+		dir := filepath.Dir(cleaned)
+		if strings.EqualFold(filepath.Base(dir), "PLAYLIST") {
+			return filepath.Join(filepath.Dir(dir), "index.bdmv")
+		}
+		return cleaned
+	}
+	if strings.EqualFold(filepath.Base(cleaned), "BDMV") {
+		return filepath.Join(cleaned, "index.bdmv")
+	}
+	return filepath.Join(cleaned, "BDMV", "index.bdmv")
+}
+
+func draftHasChineseTracks(draft Draft) bool {
+	for _, track := range draft.Audio {
+		if track.Selected && NeedsChineseBCP47Patch(track.Language) {
+			return true
+		}
+	}
+	for _, track := range draft.Subtitles {
+		if track.Selected && NeedsChineseBCP47Patch(track.Language) {
+			return true
+		}
+	}
+	return false
 }
 
 func withTemporaryOutputPath(draft Draft) Draft {
@@ -454,28 +713,31 @@ func removeTemporaryOutput(path string) error {
 	return err
 }
 
-func defaultMakeMKVTempDir() string {
-	return "/remux_tmp"
+func defaultCreateWorkDir(outputPath string) (string, error) {
+	trimmed := strings.TrimSpace(outputPath)
+	if trimmed == "" {
+		return "", errors.New("output path is required")
+	}
+	parentDir := filepath.Dir(trimmed)
+	if parentDir == "" {
+		return "", errors.New("output parent directory is required")
+	}
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(parentDir, ".makemkv-work-*")
 }
 
-func clearDirectoryContentsIfPresent(path string) error {
-	trimmed := strings.TrimSpace(path)
+func defaultCleanWorkDir(workDir string) error {
+	trimmed := strings.TrimSpace(workDir)
 	if trimmed == "" {
 		return nil
 	}
-	entries, err := os.ReadDir(trimmed)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	for _, entry := range entries {
-		if err := os.RemoveAll(filepath.Join(trimmed, entry.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
+	return os.RemoveAll(trimmed)
+}
+
+func defaultRunPropEdit(ctx context.Context, mkvPath string, spec PropEditSpec, onOutput func(string)) error {
+	return RunMKVPropEdit(ctx, "", mkvPath, spec, onOutput)
 }
 
 func defaultLocateIntermediateMKV(tempDir string) (string, error) {
@@ -829,7 +1091,11 @@ func resolvePlaylistPath(sourcePath, playlistName string) string {
 func normalizeRunnerError(err error) string {
 	var execErr *exec.Error
 	if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
-		return "mkvmerge executable not found in PATH"
+		name := strings.TrimSpace(execErr.Name)
+		if name == "" {
+			name = "mkvmerge"
+		}
+		return name + " executable not found in PATH"
 	}
 	return strings.TrimSpace(err.Error())
 }

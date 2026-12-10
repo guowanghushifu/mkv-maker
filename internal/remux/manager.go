@@ -45,6 +45,7 @@ type taskState struct {
 	log               string
 	progressRemainder string
 	makeMKVSaving     bool
+	directProgress    bool
 	cancel            context.CancelFunc
 	stopRequested     bool
 }
@@ -75,6 +76,7 @@ func NewManagerWithTempDir(runner CommandRunner, tempDir string) *Manager {
 		cancel:   cancel,
 	}
 	executor.onCommandPreview = manager.updateCommandPreview
+	executor.onProgress = manager.updateDirectProgress
 	if strings.TrimSpace(tempDir) != "" {
 		executor.tempDir = func() string {
 			return tempDir
@@ -332,15 +334,42 @@ func (m *Manager) updateCommandPreview(preview string) {
 	}
 }
 
+func (m *Manager) updateDirectProgress(percent int) {
+	if m == nil {
+		return
+	}
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 100 {
+		percent = 100
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.current == nil || m.current.task.Status != "running" {
+		return
+	}
+	m.current.directProgress = true
+	if percent > m.current.task.ProgressPercent {
+		m.current.task.ProgressPercent = percent
+	}
+}
+
 func (m *Manager) updateProgressFromOutput(state *taskState, output string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if state.directProgress || state.task.Status != "running" {
+		return
+	}
 	percents, remainder, saving := extractProgressPercentsFromChunk(state.progressRemainder, output, state.makeMKVSaving)
 	state.progressRemainder = remainder
 	state.makeMKVSaving = saving
 	for _, progress := range percents {
-		state.task.ProgressPercent = progress
+		if progress > state.task.ProgressPercent {
+			state.task.ProgressPercent = progress
+		}
 	}
 }
 
@@ -351,12 +380,18 @@ func (m *Manager) flushProgressRemainder(state *taskState) {
 	if state.progressRemainder == "" {
 		return
 	}
+	if state.directProgress || state.task.Status != "running" {
+		state.progressRemainder = ""
+		return
+	}
 
 	percents, remainder, saving := extractProgressPercentsFromChunk(state.progressRemainder, "\n", state.makeMKVSaving)
 	state.progressRemainder = remainder
 	state.makeMKVSaving = saving
 	for _, progress := range percents {
-		state.task.ProgressPercent = progress
+		if progress > state.task.ProgressPercent {
+			state.task.ProgressPercent = progress
+		}
 	}
 }
 

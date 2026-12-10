@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -20,6 +20,7 @@ import (
 	"github.com/guowanghushifu/mkv-maker/internal/media"
 	mediabdinfo "github.com/guowanghushifu/mkv-maker/internal/media/bdinfo"
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
+	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 	mediampls "github.com/guowanghushifu/mkv-maker/internal/media/mpls"
 	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
@@ -512,57 +513,94 @@ func buildSegmentPaths(sourceRoot string, streamFiles []string) []string {
 	return paths
 }
 
-func makeMKVSourceArg(sourcePath string) string {
-	trimmed := strings.TrimSpace(sourcePath)
-	if strings.EqualFold(filepath.Base(trimmed), "BDMV") {
-		return "file:" + filepath.Dir(trimmed)
-	}
-	return "file:" + trimmed
-}
+const (
+	defaultMakeMKVBinary       = "/opt/makemkv/bin/makemkvcon"
+	defaultMakeMKVHomeDir      = "/config"
+	primaryMakeMKVProfileName  = "MKV Maker Direct"
+	fallbackMakeMKVProfileName = "Keep All But No Core"
+)
 
 type MakeMKVPlaylistInspector struct {
 	Binary       string
+	HomeDir      string
 	ExpireDate   *time.Time
 	dateOverride makemkv.CommandDateOverride
 }
 
 func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playlistPath string) (MakeMKVInspection, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	trimmedPlaylist := strings.TrimSpace(playlistPath)
+	if trimmedPlaylist == "" {
+		return MakeMKVInspection{}, errors.New("playlist name is required")
+	}
+	playlistTarget := filepath.Base(trimmedPlaylist)
+
 	binary := strings.TrimSpace(i.Binary)
 	if binary == "" {
-		binary = "/opt/makemkv/bin/makemkvcon"
+		binary = defaultMakeMKVBinary
+	}
+	homeDir := strings.TrimSpace(i.HomeDir)
+	if homeDir == "" {
+		homeDir = defaultMakeMKVHomeDir
 	}
 	override := i.dateOverride
 	if !override.IsConfigured() {
 		override = makemkv.NewCommandDateOverride(i.ExpireDate)
 	}
 
-	output, err := makemkv.RunWithCommandDateOverride(override, ctx, func(runCtx context.Context) ([]byte, error) {
-		return exec.CommandContext(runCtx, binary, "info", makeMKVSourceArg(sourcePath), "--robot").Output()
+	openPath, err := guiserver.ResolveOpenFilePath(sourcePath)
+	if err != nil {
+		return MakeMKVInspection{}, err
+	}
+
+	client, err := guiserver.Open(ctx, guiserver.Config{
+		Binary:       binary,
+		HomeDir:      homeDir,
+		DateOverride: override,
 	})
 	if err != nil {
 		return MakeMKVInspection{}, err
 	}
+	defer client.Close()
 
-	parsed, err := makemkv.ParseRobotOutput(output)
+	if err := client.UpdateAvailableDrives(ctx, 0); err != nil {
+		return MakeMKVInspection{}, fmt.Errorf("initialize makemkv drives: %w", err)
+	}
+	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
+		return MakeMKVInspection{}, fmt.Errorf("enable makemkv expert mode: %w", err)
+	}
+
+	if err := client.OpenFile(ctx, openPath, 0); err != nil {
+		return MakeMKVInspection{}, fmt.Errorf("open makemkv source %q: %w", openPath, err)
+	}
+	if err := selectInspectionProfile(ctx, client); err != nil {
+		return MakeMKVInspection{}, err
+	}
+
+	coll, err := guiserver.HydrateCollection(ctx, client)
+	if err != nil {
+		return MakeMKVInspection{}, fmt.Errorf("hydrate makemkv collection: %w", err)
+	}
+
+	title, err := guiserver.FindTitleByPlaylist(coll, playlistTarget)
 	if err != nil {
 		return MakeMKVInspection{}, err
 	}
 
-	title, err := parsed.TitleByPlaylist(filepath.Base(strings.TrimSpace(playlistPath)))
-	if err != nil {
-		return MakeMKVInspection{}, err
+	audio, subtitles := guiserver.CollectVisibleTracks(title)
+	if len(audio) == 0 && len(subtitles) == 0 {
+		return MakeMKVInspection{}, errors.New("title does not contain usable tracks")
 	}
 
-	view, err := makemkv.BuildTitleView(title)
-	if err != nil {
-		return MakeMKVInspection{}, err
-	}
-
+	resolvedPlaylist := firstNonEmpty(normalizePlaylistName(title.SourceFileName), normalizePlaylistName(playlistTarget))
 	inspection := MakeMKVInspection{
-		TitleID:      view.TitleID,
-		PlaylistName: view.PlaylistName,
-		Audio:        makeResolveAudioTracks(view.Audio),
-		Subtitles:    makeResolveSubtitleTracks(view.Subtitles),
+		TitleID:      title.Index,
+		PlaylistName: resolvedPlaylist,
+		Audio:        makeResolveTracks(audio, true, false),
+		Subtitles:    makeResolveTracks(subtitles, false, true),
 	}
 	inspection.Cache = remux.MakeMKVTitleCache{
 		PlaylistName: inspection.PlaylistName,
@@ -573,34 +611,71 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 	return inspection, nil
 }
 
-func makeResolveAudioTracks(tracks []makemkv.VisibleTrack) []resolveTrack {
-	resolved := make([]resolveTrack, 0, len(tracks))
-	for _, track := range tracks {
-		resolved = append(resolved, resolveTrack{
-			ID:          track.ID,
-			SourceIndex: track.SourceIndex,
-			Name:        track.Name,
-			Language:    track.Language,
-			CodecLabel:  track.CodecLabel,
-			Selected:    track.Selected,
-			Default:     track.Default,
-		})
+func selectInspectionProfile(ctx context.Context, client *guiserver.Client) error {
+	profiles, current, err := client.ListProfiles(ctx)
+	if err != nil {
+		return fmt.Errorf("list makemkv profiles: %w", err)
 	}
-	return resolved
+	for _, target := range []string{primaryMakeMKVProfileName, fallbackMakeMKVProfileName} {
+		if idx := findProfileIndex(profiles, target); idx >= 0 {
+			if idx == current {
+				return nil
+			}
+			if _, _, err := client.SetProfile(ctx, idx); err != nil {
+				return fmt.Errorf("select makemkv profile %q: %w", target, err)
+			}
+			return nil
+		}
+	}
+	log.Printf("makemkv guiserver: preferred profiles %q and %q not found (available=%v); continuing with active profile",
+		primaryMakeMKVProfileName, fallbackMakeMKVProfileName, profiles)
+	return nil
 }
 
-func makeResolveSubtitleTracks(tracks []makemkv.VisibleTrack) []resolveTrack {
+func findProfileIndex(profiles []string, target string) int {
+	for i, name := range profiles {
+		if strings.TrimSpace(name) == target {
+			return i
+		}
+	}
+	for i, name := range profiles {
+		if strings.EqualFold(strings.TrimSpace(name), target) {
+			return i
+		}
+	}
+	return -1
+}
+
+func normalizePlaylistName(value string) string {
+	trimmed := strings.Trim(strings.TrimSpace(value), `"`)
+	if trimmed == "" {
+		return ""
+	}
+	trimmed = filepath.Base(trimmed)
+	if filepath.Ext(trimmed) == "" {
+		trimmed += ".MPLS"
+	}
+	return strings.ToUpper(trimmed)
+}
+
+func makeResolveTracks(tracks []guiserver.VisibleTrack, includeCodec, includeForced bool) []resolveTrack {
 	resolved := make([]resolveTrack, 0, len(tracks))
 	for _, track := range tracks {
-		resolved = append(resolved, resolveTrack{
+		item := resolveTrack{
 			ID:          track.ID,
 			SourceIndex: track.SourceIndex,
 			Name:        track.Name,
 			Language:    track.Language,
 			Selected:    track.Selected,
 			Default:     track.Default,
-			Forced:      track.Forced,
-		})
+		}
+		if includeCodec {
+			item.CodecLabel = track.CodecLabel
+		}
+		if includeForced {
+			item.Forced = track.Forced
+		}
+		resolved = append(resolved, item)
 	}
 	return resolved
 }
