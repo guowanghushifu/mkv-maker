@@ -4,9 +4,10 @@
 
 # 注意事项
 - 必须提供 **BDInfo 文本** 来判断播放列表和音轨、字幕轨道名称。
-- 本软件使用了Makemkv来处理蓝光盘，但Makemkv隔段时间就会更新版本，老版本会过期，Beta Key也会过期，我会尽量跟随官方更新
-- Debian系统建议禁用默认的NTP同步服务，安装Chrony替代，否则Docker里面刚修改日期，systemd-timesyncd又把日期纠正了，导致makemkv认为版本过期： `sudo systemctl disable --now systemd-timesyncd && sudo apt update && sudo apt install -y chrony`
-- remux输出目录空间约束：如果处理UHD蓝光盘，建议在 `/remux` 预留约100GB空间（通过 MakeMKV `guiserver` 单遍直出并原地写入元数据）。
+- 本软件使用了Makemkv来处理蓝光盘，但Makemkv隔段时间就会更新版本，老版本会过期，[Beta key](https://forum.makemkv.com/forum/viewtopic.php?t=1053)也会过期，二者之一过期，Makemkv就无法正常工作；规避方法就是把系统日期改到过期之前。
+- Debian系统建议禁用默认的NTP同步服务，安装Chrony替代，否则Docker里面刚修改日期，systemd-timesyncd又把日期纠正了，导致Makemkv认为版本过期： `sudo systemctl disable --now systemd-timesyncd && sudo apt update && sudo apt install -y chrony`。
+- 如果上一条注意事项已经执行过，还是没解决，试试把环境变量MAKEMKV_EXPIRE_DATE设置到2026-01-01。
+- 我只测试了Debian 12/13系统，各种NAS的系统，我没测试，有问题让AI帮你排查。
 
 ## Docker运行
 
