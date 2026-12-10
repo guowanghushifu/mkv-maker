@@ -13,260 +13,81 @@ import (
 	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 )
 
-type stubRunner struct {
-	lastDraft Draft
-	lastArgs  []string
-	output    string
-	err       error
-	wait      time.Duration
+type directRunFunc func(ctx context.Context, draft Draft, workDir string, onOutput func(string), onProgress func(int)) (guiserver.ApplyResult, error)
+
+func newDirectTestManager(directFn directRunFunc) *Manager {
+	manager := NewManager()
+	manager.executor.runMakeMKVDirect = directFn
+	manager.executor.runPropEdit = func(context.Context, string, PropEditSpec, func(string)) error {
+		return nil
+	}
+	return manager
 }
 
-func (r *stubRunner) Run(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-	r.lastDraft = draft
-	r.lastArgs = append([]string(nil), args...)
-	if r.wait > 0 {
-		timer := time.NewTimer(r.wait)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	if onOutput != nil && r.output != "" {
-		onOutput(r.output)
-	}
-	if r.err == nil {
-		if err := writeSuccessfulTempOutput(draft.OutputPath); err != nil {
-			return r.output, err
-		}
-	}
-	return r.output, r.err
-}
-
-type controlledRunner struct {
-	output  string
-	err     error
-	started chan struct{}
-	release chan struct{}
-}
-
-func (r *controlledRunner) Run(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-	_ = draft
-	_ = args
-	if r.started != nil {
-		select {
-		case <-r.started:
-		default:
-			close(r.started)
-		}
-	}
-
-	if r.release != nil {
-		select {
-		case <-r.release:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-
-	if r.err == nil {
-		if err := writeSuccessfulTempOutput(draft.OutputPath); err != nil {
-			return r.output, err
-		}
-	}
-	return r.output, r.err
-}
-
-type signalKilledRunner struct {
-	started chan struct{}
-}
-
-func (r *signalKilledRunner) Run(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-	_ = draft
-	_ = args
-	_ = onOutput
-	if r.started != nil {
-		select {
-		case <-r.started:
-		default:
-			close(r.started)
-		}
-	}
-
-	<-ctx.Done()
-	return "", errors.New("signal: killed")
-}
-
-type streamingRunner struct {
-	started  chan struct{}
-	progress chan struct{}
-	release  chan struct{}
-}
-
-type makeMKVSavingRunner struct {
-	started  chan struct{}
-	progress chan struct{}
-	release  chan struct{}
-}
-
-type controlledFileRunner struct {
-	started chan struct{}
-	release chan struct{}
-	run     func(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error)
-}
-
-func (r *controlledFileRunner) Run(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-	if r.started != nil {
-		select {
-		case <-r.started:
-		default:
-			close(r.started)
-		}
-	}
-	if r.run != nil {
-		return r.run(ctx, draft, args, onOutput)
-	}
-	if r.release != nil {
-		select {
-		case <-r.release:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	return "", nil
-}
-
-func (r *streamingRunner) Run(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-	_ = args
-	if r.started != nil {
-		select {
-		case <-r.started:
-		default:
-			close(r.started)
-		}
-	}
-	if onOutput != nil {
-		onOutput("Progress: 4")
-		onOutput("2%\r")
-	}
-	if r.progress != nil {
-		select {
-		case <-r.progress:
-		default:
-			close(r.progress)
-		}
-	}
-	if r.release != nil {
-		select {
-		case <-r.release:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	if err := writeSuccessfulTempOutput(draft.OutputPath); err != nil {
-		return "", err
-	}
-	if onOutput != nil {
-		onOutput("Progress: 100%\r")
-	}
-	return "", nil
-}
-
-func (r *makeMKVSavingRunner) Run(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-	_ = args
-	if r.started != nil {
-		select {
-		case <-r.started:
-		default:
-			close(r.started)
-		}
-	}
-	if onOutput != nil {
-		onOutput("Current action: Saving to MKV file\n")
-		onOutput("Current progress - 2%  , Total progress - 2%\n")
-	}
-	if r.progress != nil {
-		select {
-		case <-r.progress:
-		default:
-			close(r.progress)
-		}
-	}
-	if r.release != nil {
-		select {
-		case <-r.release:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	if err := writeSuccessfulTempOutput(draft.OutputPath); err != nil {
-		return "", err
-	}
-	return "", nil
-}
-
-func writeSuccessfulTempOutput(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+func writeSuccessfulDirectMKV(workDir string, draft Draft) error {
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte("muxed"), 0o644)
-}
-
-func TestNewManagerWithTempDirOverridesExecutorTempDir(t *testing.T) {
-	manager := NewManagerWithTempDir(&stubRunner{}, "/custom/remux-tmp")
-	defer manager.Close()
-
-	if manager.executor == nil || manager.executor.tempDir == nil {
-		t.Fatal("expected manager executor tempDir override to be configured")
+	name := filepath.Base(strings.TrimSpace(draft.OutputPath))
+	if name == "" || name == "." {
+		name = "out.mkv"
 	}
-	if got := manager.executor.tempDir(); got != "/custom/remux-tmp" {
-		t.Fatalf("expected custom remux temp dir, got %q", got)
-	}
+	return os.WriteFile(filepath.Join(workDir, name), []byte("muxed"), 0o644)
 }
 
 func TestManagerStartRejectsWhenJobAlreadyRunning(t *testing.T) {
-	runner := &controlledRunner{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	manager := NewManager(runner)
+	firstOut := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	secondOut := filepath.Join(t.TempDir(), "Second.mkv")
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
 	defer manager.Close()
 
 	_, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
 		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
+		OutputPath:   firstOut,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", "/remux/Nightcrawler.mkv"),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", firstOut),
 	})
 	if err != nil {
 		t.Fatalf("first Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
 	_, err = manager.Start(StartRequest{
 		SourceName:   "Second Disc",
 		OutputName:   "Second.mkv",
-		OutputPath:   "/remux/Second.mkv",
+		OutputPath:   secondOut,
 		PlaylistName: "00002.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Second Disc", "/tmp/Second.mkv", "00002.MPLS", "/remux/Second.mkv"),
+		PayloadJSON:  validPayloadJSON("Second Disc", "/bd_input/Second", "00002.MPLS", secondOut),
 	})
 	if !errors.Is(err, ErrTaskAlreadyRunning) {
 		t.Fatalf("expected ErrTaskAlreadyRunning, got %v", err)
 	}
 
-	close(runner.release)
+	close(release)
+	waitForTerminalTask(t, manager)
 }
 
 func TestManagerCurrentReturnsRunningAndLatestLog(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	manager := NewManager(nil)
-	defer manager.Close()
-
 	started := make(chan struct{})
 	release := make(chan struct{})
-	manager.executor.runMakeMKVDirect = func(ctx context.Context, _ Draft, workDir string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
+
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
 		close(started)
 		if onOutput != nil {
 			onOutput("guiserver progress\n")
@@ -276,14 +97,12 @@ func TestManagerCurrentReturnsRunningAndLatestLog(t *testing.T) {
 		case <-ctx.Done():
 			return guiserver.ApplyResult{}, ctx.Err()
 		}
-		if err := writeSuccessfulTempOutput(filepath.Join(workDir, "Nightcrawler.mkv")); err != nil {
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
 			return guiserver.ApplyResult{}, err
 		}
 		return guiserver.ApplyResult{}, nil
-	}
-	manager.executor.runPropEdit = func(context.Context, string, PropEditSpec, func(string)) error {
-		return nil
-	}
+	})
+	defer manager.Close()
 
 	task, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
@@ -320,7 +139,15 @@ func TestManagerCurrentReturnsRunningAndLatestLog(t *testing.T) {
 
 func TestManagerSuccessTransitionKeepsLatestAndCompletionLog(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	manager := NewManager(&stubRunner{output: "mkvmerge progress"})
+	manager := newDirectTestManager(func(_ context.Context, draft Draft, workDir string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		if onOutput != nil {
+			onOutput("guiserver progress\n")
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
 	defer manager.Close()
 
 	task, err := manager.Start(StartRequest{
@@ -328,7 +155,7 @@ func TestManagerSuccessTransitionKeepsLatestAndCompletionLog(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", outputPath),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -349,7 +176,7 @@ func TestManagerSuccessTransitionKeepsLatestAndCompletionLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CurrentLog returned error: %v", err)
 	}
-	if !strings.Contains(logText, "mkvmerge progress") {
+	if !strings.Contains(logText, "guiserver progress") {
 		t.Fatalf("expected command output in log, got %q", logText)
 	}
 	if !strings.Contains(logText, "completed") {
@@ -358,18 +185,21 @@ func TestManagerSuccessTransitionKeepsLatestAndCompletionLog(t *testing.T) {
 }
 
 func TestManagerFailureTransitionKeepsLatestAndFailureLog(t *testing.T) {
-	manager := NewManager(&stubRunner{
-		output: "stderr output",
-		err:    errors.New("runner exploded"),
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	manager := newDirectTestManager(func(_ context.Context, _ Draft, _ string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		if onOutput != nil {
+			onOutput("stderr output\n")
+		}
+		return guiserver.ApplyResult{}, errors.New("runner exploded")
 	})
 	defer manager.Close()
 
 	task, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
 		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
+		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", "/remux/Nightcrawler.mkv"),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -400,8 +230,15 @@ func TestManagerFailureTransitionKeepsLatestAndFailureLog(t *testing.T) {
 
 func TestManagerCallsOnTaskFinishedHook(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	runner := &stubRunner{output: "ok"}
-	manager := NewManager(runner)
+	manager := newDirectTestManager(func(_ context.Context, draft Draft, workDir string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		if onOutput != nil {
+			onOutput("ok\n")
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
 	defer manager.Close()
 
 	done := make(chan StartRequest, 1)
@@ -417,7 +254,7 @@ func TestManagerCallsOnTaskFinishedHook(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler", "/tmp/Nightcrawler.mkv", "00800.MPLS", outputPath),
+		PayloadJSON:  validPayloadJSON("Nightcrawler", "/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -434,23 +271,34 @@ func TestManagerCallsOnTaskFinishedHook(t *testing.T) {
 }
 
 func TestManagerCloseCancelsInFlightTask(t *testing.T) {
-	runner := &controlledRunner{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	manager := NewManager(runner)
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
 
 	_, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
 		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
+		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", "/remux/Nightcrawler.mkv"),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
 	closeDone := make(chan struct{})
 	go func() {
@@ -474,20 +322,26 @@ func TestManagerCloseCancelsInFlightTask(t *testing.T) {
 }
 
 func TestManagerCloseTreatsSignalKilledAsCanceled(t *testing.T) {
-	runner := &signalKilledRunner{started: make(chan struct{})}
-	manager := NewManager(runner)
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	started := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, _ Draft, _ string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		<-ctx.Done()
+		return guiserver.ApplyResult{}, errors.New("signal: killed")
+	})
 
 	_, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
 		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
+		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", "/remux/Nightcrawler.mkv"),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
 	manager.Close()
 
@@ -501,7 +355,7 @@ func TestManagerCloseTreatsSignalKilledAsCanceled(t *testing.T) {
 }
 
 func TestManagerStopCurrentReturnsNotFoundWithoutRunningTask(t *testing.T) {
-	manager := NewManager(&stubRunner{})
+	manager := NewManager()
 	defer manager.Close()
 
 	if err := manager.StopCurrent(); !errors.Is(err, ErrTaskNotFound) {
@@ -510,24 +364,35 @@ func TestManagerStopCurrentReturnsNotFoundWithoutRunningTask(t *testing.T) {
 }
 
 func TestManagerStopCurrentCancelsRunningTask(t *testing.T) {
-	runner := &controlledRunner{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	manager := NewManager(runner)
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
 	defer manager.Close()
 
 	_, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
 		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
+		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", "/remux/Nightcrawler.mkv"),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
 	if err := manager.StopCurrent(); err != nil {
 		t.Fatalf("StopCurrent returned error: %v", err)
@@ -553,23 +418,18 @@ func TestManagerStopCurrentCancelsRunningTask(t *testing.T) {
 func TestManagerStopCurrentRemovesTemporaryOutputAndKeepsFinalOutputPath(t *testing.T) {
 	outputRoot := t.TempDir()
 	finalPath := filepath.Join(outputRoot, "Nightcrawler.mkv")
-	tempPath := finalPath + ".tmp"
+	started := make(chan struct{})
+	var capturedWorkDir string
 
-	runner := &controlledFileRunner{
-		started: make(chan struct{}),
-		run: func(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-			_ = args
-			if draft.OutputPath != tempPath {
-				t.Fatalf("expected runner output path %q, got %q", tempPath, draft.OutputPath)
-			}
-			if err := os.WriteFile(draft.OutputPath, []byte("partial"), 0o644); err != nil {
-				t.Fatalf("WriteFile failed: %v", err)
-			}
-			<-ctx.Done()
-			return "", ctx.Err()
-		},
-	}
-	manager := NewManager(runner)
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		capturedWorkDir = workDir
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		close(started)
+		<-ctx.Done()
+		return guiserver.ApplyResult{}, ctx.Err()
+	})
 	defer manager.Close()
 
 	task, err := manager.Start(StartRequest{
@@ -577,12 +437,12 @@ func TestManagerStopCurrentRemovesTemporaryOutputAndKeepsFinalOutputPath(t *test
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   finalPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", finalPath),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", finalPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
 	if task.OutputPath != finalPath {
 		t.Fatalf("expected task output path %q, got %q", finalPath, task.OutputPath)
@@ -595,43 +455,41 @@ func TestManagerStopCurrentRemovesTemporaryOutputAndKeepsFinalOutputPath(t *test
 	if done.OutputPath != finalPath {
 		t.Fatalf("expected terminal task output path %q, got %q", finalPath, done.OutputPath)
 	}
-	if _, err := os.Stat(tempPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected temporary output to be removed, got %v", err)
+	if _, err := os.Stat(capturedWorkDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temporary work dir %q to be removed, got %v", capturedWorkDir, err)
+	}
+	if _, err := os.Stat(finalPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected final output path %q not to exist, got %v", finalPath, err)
 	}
 }
 
 func TestManagerCloseRemovesTemporaryOutputAndKeepsFinalOutputPath(t *testing.T) {
 	outputRoot := t.TempDir()
 	finalPath := filepath.Join(outputRoot, "Nightcrawler.mkv")
-	tempPath := finalPath + ".tmp"
+	started := make(chan struct{})
+	var capturedWorkDir string
 
-	runner := &controlledFileRunner{
-		started: make(chan struct{}),
-		run: func(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-			_ = args
-			if draft.OutputPath != tempPath {
-				t.Fatalf("expected runner output path %q, got %q", tempPath, draft.OutputPath)
-			}
-			if err := os.WriteFile(draft.OutputPath, []byte("partial"), 0o644); err != nil {
-				t.Fatalf("WriteFile failed: %v", err)
-			}
-			<-ctx.Done()
-			return "", ctx.Err()
-		},
-	}
-	manager := NewManager(runner)
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		capturedWorkDir = workDir
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		close(started)
+		<-ctx.Done()
+		return guiserver.ApplyResult{}, ctx.Err()
+	})
 
 	task, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   finalPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", finalPath),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", finalPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
 	if task.OutputPath != finalPath {
 		t.Fatalf("expected task output path %q, got %q", finalPath, task.OutputPath)
@@ -642,27 +500,36 @@ func TestManagerCloseRemovesTemporaryOutputAndKeepsFinalOutputPath(t *testing.T)
 	if done.OutputPath != finalPath {
 		t.Fatalf("expected terminal task output path %q, got %q", finalPath, done.OutputPath)
 	}
-	if _, err := os.Stat(tempPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected temporary output to be removed, got %v", err)
+	if _, err := os.Stat(capturedWorkDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temporary work dir %q to be removed, got %v", capturedWorkDir, err)
+	}
+	if _, err := os.Stat(finalPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected final output path %q not to exist, got %v", finalPath, err)
 	}
 }
 
 func TestManagerStopCurrentTreatsSignalKilledAsCanceled(t *testing.T) {
-	runner := &signalKilledRunner{started: make(chan struct{})}
-	manager := NewManager(runner)
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	started := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, _ Draft, _ string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		<-ctx.Done()
+		return guiserver.ApplyResult{}, errors.New("signal: killed")
+	})
 	defer manager.Close()
 
 	_, err := manager.Start(StartRequest{
 		SourceName:   "Nightcrawler Disc",
 		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
+		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", "/remux/Nightcrawler.mkv"),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
 	if err := manager.StopCurrent(); err != nil {
 		t.Fatalf("StopCurrent returned error: %v", err)
@@ -679,11 +546,21 @@ func TestManagerStopCurrentTreatsSignalKilledAsCanceled(t *testing.T) {
 
 func TestManagerStopCurrentMarksTaskCanceledWhenStopWinsBeforeSuccessfulCompletion(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	runner := &controlledRunner{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	manager := NewManager(runner)
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
 	defer manager.Close()
 
 	_, err := manager.Start(StartRequest{
@@ -691,17 +568,17 @@ func TestManagerStopCurrentMarksTaskCanceledWhenStopWinsBeforeSuccessfulCompleti
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", outputPath),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
 	manager.mu.Lock()
 	originalCancel := manager.current.cancel
 	manager.current.cancel = func() {
-		close(runner.release)
+		close(release)
 		time.Sleep(20 * time.Millisecond)
 		originalCancel()
 	}
@@ -722,11 +599,21 @@ func TestManagerStopCurrentMarksTaskCanceledWhenStopWinsBeforeSuccessfulCompleti
 
 func TestManagerStopCurrentMarksTaskCanceledWhenStopArrivesDuringSuccessFinalization(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	runner := &controlledRunner{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	manager := NewManager(runner)
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
 	defer manager.Close()
 
 	beforeFinishEntered := make(chan struct{})
@@ -741,14 +628,14 @@ func TestManagerStopCurrentMarksTaskCanceledWhenStopArrivesDuringSuccessFinaliza
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00800.MPLS", outputPath),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	<-runner.started
+	<-started
 
-	close(runner.release)
+	close(release)
 	<-beforeFinishEntered
 
 	stopDone := make(chan error, 1)
@@ -774,7 +661,13 @@ func TestManagerStopCurrentMarksTaskCanceledWhenStopArrivesDuringSuccessFinaliza
 
 func TestManagerSuccessTransitionSetsCommandPreviewAndHundredPercent(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	manager := NewManager(&stubRunner{output: "Progress: 42%\nProgress: 100%"})
+	manager := newDirectTestManager(func(_ context.Context, draft Draft, workDir string, _ func(string), onProgress func(int)) (guiserver.ApplyResult, error) {
+		onProgress(ScaleDirectProgress(27526, guiserver.ProgressMaxValue))
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
 	defer manager.Close()
 
 	task, err := manager.Start(StartRequest{
@@ -782,7 +675,7 @@ func TestManagerSuccessTransitionSetsCommandPreviewAndHundredPercent(t *testing.
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00003.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00003.MPLS", outputPath),
+		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler.iso", "00003.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -795,167 +688,20 @@ func TestManagerSuccessTransitionSetsCommandPreviewAndHundredPercent(t *testing.
 	if done.ProgressPercent != 100 {
 		t.Fatalf("expected 100 percent, got %d", done.ProgressPercent)
 	}
-	if !strings.HasPrefix(done.CommandPreview, "mkvmerge\n") {
+	if !strings.HasPrefix(done.CommandPreview, "makemkvcon guiserver A0001+std\n") {
 		t.Fatalf("expected command preview, got %q", done.CommandPreview)
-	}
-}
-
-func TestManagerFailureKeepsLastKnownProgressPercent(t *testing.T) {
-	manager := NewManager(&stubRunner{
-		output: "Progress: 63%\nstderr output",
-		err:    errors.New("runner exploded"),
-	})
-	defer manager.Close()
-
-	_, err := manager.Start(StartRequest{
-		SourceName:   "Nightcrawler Disc",
-		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
-		PlaylistName: "00003.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00003.MPLS", "/remux/Nightcrawler.mkv"),
-	})
-	if err != nil {
-		t.Fatalf("Start returned error: %v", err)
-	}
-
-	done := waitForTerminalTask(t, manager)
-	if done.Status != "failed" {
-		t.Fatalf("expected failed status, got %q", done.Status)
-	}
-	if done.ProgressPercent != 92 {
-		t.Fatalf("expected last known progress 92, got %d", done.ProgressPercent)
-	}
-}
-
-func TestManagerProgressUpdatesBeforeTerminalCompletion(t *testing.T) {
-	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	runner := &streamingRunner{
-		started:  make(chan struct{}),
-		progress: make(chan struct{}),
-		release:  make(chan struct{}),
-	}
-	manager := NewManager(runner)
-	defer manager.Close()
-
-	_, err := manager.Start(StartRequest{
-		SourceName:   "Nightcrawler Disc",
-		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   outputPath,
-		PlaylistName: "00003.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00003.MPLS", outputPath),
-	})
-	if err != nil {
-		t.Fatalf("Start returned error: %v", err)
-	}
-	<-runner.started
-	<-runner.progress
-
-	current, err := manager.Current()
-	if err != nil {
-		t.Fatalf("Current returned error: %v", err)
-	}
-	if current.Status != "running" {
-		t.Fatalf("expected running status before release, got %q", current.Status)
-	}
-	if current.ProgressPercent != 88 {
-		t.Fatalf("expected running progress 88 before release, got %d", current.ProgressPercent)
-	}
-
-	close(runner.release)
-	done := waitForTerminalTask(t, manager)
-	if done.ProgressPercent != 100 {
-		t.Fatalf("expected final progress 100, got %d", done.ProgressPercent)
-	}
-}
-
-func TestManagerProgressUpdatesFromCarriageReturnChunks(t *testing.T) {
-	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	runner := &streamingRunner{
-		started:  make(chan struct{}),
-		progress: make(chan struct{}),
-		release:  make(chan struct{}),
-	}
-	manager := NewManager(runner)
-	defer manager.Close()
-
-	_, err := manager.Start(StartRequest{
-		SourceName:   "Nightcrawler Disc",
-		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   outputPath,
-		PlaylistName: "00003.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00003.MPLS", outputPath),
-	})
-	if err != nil {
-		t.Fatalf("Start returned error: %v", err)
-	}
-	<-runner.started
-	<-runner.progress
-
-	current, err := manager.Current()
-	if err != nil {
-		t.Fatalf("Current returned error: %v", err)
-	}
-	if current.ProgressPercent != 88 {
-		t.Fatalf("expected carriage-return progress 88 while running, got %d", current.ProgressPercent)
-	}
-
-	close(runner.release)
-	done := waitForTerminalTask(t, manager)
-	if done.ProgressPercent != 100 {
-		t.Fatalf("expected final progress 100, got %d", done.ProgressPercent)
-	}
-}
-
-func TestManagerProgressUpdatesFromSplitMakeMKVSavingChunks(t *testing.T) {
-	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	runner := &makeMKVSavingRunner{
-		started:  make(chan struct{}),
-		progress: make(chan struct{}),
-		release:  make(chan struct{}),
-	}
-	manager := NewManager(runner)
-	defer manager.Close()
-
-	_, err := manager.Start(StartRequest{
-		SourceName:   "Nightcrawler Disc",
-		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   outputPath,
-		PlaylistName: "00003.MPLS",
-		PayloadJSON:  validIntermediatePayloadJSON("Nightcrawler Disc", "/tmp/Nightcrawler.mkv", "00003.MPLS", outputPath),
-	})
-	if err != nil {
-		t.Fatalf("Start returned error: %v", err)
-	}
-	<-runner.started
-	<-runner.progress
-
-	current, err := manager.Current()
-	if err != nil {
-		t.Fatalf("Current returned error: %v", err)
-	}
-	if current.Status != "running" {
-		t.Fatalf("expected running status before release, got %q", current.Status)
-	}
-	if current.ProgressPercent != 1 {
-		t.Fatalf("expected running MakeMKV progress 1 from split saving chunks, got %d", current.ProgressPercent)
-	}
-
-	close(runner.release)
-	done := waitForTerminalTask(t, manager)
-	if done.ProgressPercent != 100 {
-		t.Fatalf("expected final progress 100, got %d", done.ProgressPercent)
 	}
 }
 
 func TestManagerDirectProgressUpdatesTaskProgressPercentClampedAndMonotonic(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	manager := NewManagerWithTempDir(nil, "")
+	manager := NewManager()
 	defer manager.Close()
 
 	step1 := make(chan struct{})
 	step2 := make(chan struct{})
 	release := make(chan struct{})
-	manager.executor.runMakeMKVDirect = func(ctx context.Context, _ Draft, workDir string, _ func(string), onProgress func(int)) (guiserver.ApplyResult, error) {
+	manager.executor.runMakeMKVDirect = func(ctx context.Context, draft Draft, workDir string, _ func(string), onProgress func(int)) (guiserver.ApplyResult, error) {
 		onProgress(ScaleDirectProgress(16384, guiserver.ProgressMaxValue)) // 25%
 		close(step1)
 		<-step2
@@ -967,7 +713,7 @@ func TestManagerDirectProgressUpdatesTaskProgressPercentClampedAndMonotonic(t *t
 		case <-ctx.Done():
 			return guiserver.ApplyResult{}, ctx.Err()
 		}
-		if err := writeSuccessfulTempOutput(filepath.Join(workDir, "Nightcrawler.mkv")); err != nil {
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
 			return guiserver.ApplyResult{}, err
 		}
 		return guiserver.ApplyResult{}, nil
@@ -1021,7 +767,7 @@ func TestManagerDirectProgressUpdatesTaskProgressPercentClampedAndMonotonic(t *t
 
 func TestManagerDirectProgressRetainsLastPercentOnFailureAndIgnoresLateUpdates(t *testing.T) {
 	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
-	manager := NewManagerWithTempDir(nil, "")
+	manager := NewManager()
 	defer manager.Close()
 
 	manager.executor.runMakeMKVDirect = func(_ context.Context, _ Draft, _ string, _ func(string), onProgress func(int)) (guiserver.ApplyResult, error) {
@@ -1103,34 +849,6 @@ func validPayloadJSON(sourceName, sourcePath, playlistName, outputPath string) s
 				"audio":        []any{},
 				"subtitles":    []any{},
 			},
-		},
-		"outputPath": outputPath,
-	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		panic(err)
-	}
-	return string(encoded)
-}
-
-func validIntermediatePayloadJSON(sourceName, sourcePath, playlistName, outputPath string) string {
-	payload := map[string]any{
-		"source": map[string]any{
-			"name": sourceName,
-			"path": sourcePath,
-		},
-		"bdinfo": map[string]any{
-			"playlistName": playlistName,
-		},
-		"draft": map[string]any{
-			"playlistName": playlistName,
-			"video": map[string]any{
-				"name":       "Main Video",
-				"codec":      "HEVC",
-				"resolution": "2160p",
-			},
-			"audio":     []any{},
-			"subtitles": []any{},
 		},
 		"outputPath": outputPath,
 	}

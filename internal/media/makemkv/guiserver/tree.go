@@ -367,7 +367,7 @@ func normalizePlaylistName(value string) string {
 }
 
 // CollectVisibleTracks filters hidden CoreAudio/Derived/ProfileSecondary/ForcedSubtitles streams
-// (including compatibility-core audio fallback matching robot.go) and returns user-facing audio
+// (including compatibility-core audio fallback) and returns user-facing audio
 // and subtitle tracks.
 func CollectVisibleTracks(title Title) (audio []VisibleTrack, subtitles []VisibleTrack) {
 	rawAudio := make([]Track, 0, len(title.Tracks))

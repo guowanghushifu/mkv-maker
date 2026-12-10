@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,14 +19,8 @@ import (
 
 const missingMakeMKVTitleID = -1
 
-type CommandRunner interface {
-	Run(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error)
-}
-
 type JobRunner struct {
-	runner                CommandRunner
 	renameOutput          func(tempPath, finalPath string) error
-	tempDir               func() string
 	createWorkDir         func(outputPath string) (string, error)
 	cleanWorkDir          func(workDir string) error
 	locateIntermediateMKV func(workDir string) (string, error)
@@ -35,19 +28,14 @@ type JobRunner struct {
 	runPropEdit           func(ctx context.Context, mkvPath string, spec PropEditSpec, onOutput func(string)) error
 	onCommandPreview      func(string)
 	onProgress            func(int)
-	buildMKVMergeArgs     func(ctx context.Context, draft Draft) ([]string, error)
 	makeMKVDateOverride   makemkv.CommandDateOverride
 	makeMKVHomeDir        string
 }
 
 var makemkvconBinaryPath = "/opt/makemkv/bin/makemkvcon"
 
-func NewJobRunner(runner CommandRunner) *JobRunner {
-	if runner == nil {
-		runner = MKVMergeRunner{}
-	}
+func NewJobRunner() *JobRunner {
 	jr := &JobRunner{
-		runner:                runner,
 		renameOutput:          os.Rename,
 		createWorkDir:         defaultCreateWorkDir,
 		cleanWorkDir:          defaultCleanWorkDir,
@@ -57,7 +45,6 @@ func NewJobRunner(runner CommandRunner) *JobRunner {
 		makeMKVHomeDir:        "/config",
 	}
 	jr.runMakeMKVDirect = jr.defaultRunMakeMKVDirect
-	jr.buildMKVMergeArgs = jr.defaultBuildMKVMergeArgs
 	return jr
 }
 
@@ -74,90 +61,7 @@ func (r *JobRunner) Execute(ctx context.Context, req StartRequest, onOutput func
 		return "", false, err
 	}
 
-	if strings.EqualFold(filepath.Ext(strings.TrimSpace(draft.SourcePath)), ".mkv") {
-		return r.executeMKVMerge(ctx, draft, onOutput)
-	}
 	return r.executeDirect(ctx, draft, onOutput)
-}
-
-func (r *JobRunner) executeMKVMerge(ctx context.Context, draft Draft, onOutput func(string)) (string, bool, error) {
-	if r.runner == nil {
-		return "", false, errors.New("runner is not configured")
-	}
-	emitDiagnostic := func(format string, args ...any) {
-		if onOutput == nil {
-			return
-		}
-		onOutput(fmt.Sprintf(format, args...) + "\n")
-	}
-
-	executionDraft := withTemporaryOutputPath(draft)
-	tempPath := executionDraft.OutputPath
-	if err := removeTemporaryOutput(tempPath); err != nil {
-		emitDiagnostic("cleanup stale temporary output failed path=%s err=%v", tempPath, err)
-		return "", false, err
-	}
-
-	buildArgs := r.buildMKVMergeArgs
-	if buildArgs == nil {
-		buildArgs = r.defaultBuildMKVMergeArgs
-	}
-	executionArgs, err := buildArgs(ctx, executionDraft)
-	if err != nil {
-		return "", false, err
-	}
-
-	emitDiagnostic(
-		"mkvmerge stage start sourcePath=%s tempOutput=%s finalOutput=%s args=%d",
-		executionDraft.SourcePath,
-		tempPath,
-		draft.OutputPath,
-		len(executionArgs),
-	)
-	output, streamed, runErr := r.runCommand(ctx, executionDraft, executionArgs, onOutput)
-	if runErr != nil {
-		emitDiagnostic(
-			"mkvmerge stage failed tempOutput=%s state=%s err=%v",
-			tempPath,
-			describeFileState(tempPath),
-			runErr,
-		)
-		removeTemporaryOutputWithDiagnostics(tempPath, "mkvmerge error", emitDiagnostic)
-		return output, streamed, runErr
-	}
-	emitDiagnostic(
-		"mkvmerge stage completed tempOutput=%s state=%s streamed=%t",
-		tempPath,
-		describeFileState(tempPath),
-		streamed,
-	)
-	emitDiagnostic(
-		"finalize output start tempOutput=%s finalOutput=%s tempState=%s finalState=%s",
-		tempPath,
-		draft.OutputPath,
-		describeFileState(tempPath),
-		describeFileState(draft.OutputPath),
-	)
-	if err := r.finalizeOutput(tempPath, draft.OutputPath); err != nil {
-		emitDiagnostic(
-			"finalize output failed tempOutput=%s finalOutput=%s tempState=%s finalState=%s err=%v",
-			tempPath,
-			draft.OutputPath,
-			describeFileState(tempPath),
-			describeFileState(draft.OutputPath),
-			err,
-		)
-		removeTemporaryOutputWithDiagnostics(tempPath, "finalize error", emitDiagnostic)
-		return output, streamed, err
-	}
-	emitDiagnostic(
-		"finalize output completed tempOutput=%s finalOutput=%s tempState=%s finalState=%s",
-		tempPath,
-		draft.OutputPath,
-		describeFileState(tempPath),
-		describeFileState(draft.OutputPath),
-	)
-	return output, streamed, nil
 }
 
 func (r *JobRunner) executeDirect(ctx context.Context, draft Draft, onOutput func(string)) (string, bool, error) {
@@ -311,24 +215,6 @@ func (r *JobRunner) executeDirect(ctx context.Context, draft Draft, onOutput fun
 
 	cleanupReason = "success"
 	return capturedOutput.String(), streamed.Load(), nil
-}
-
-func (r *JobRunner) runCommand(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, bool, error) {
-	var streamed atomic.Bool
-	wrappedOutput := func(chunk string) {
-		if strings.TrimSpace(chunk) == "" {
-			return
-		}
-		streamed.Store(true)
-		if onOutput != nil {
-			onOutput(chunk)
-		}
-	}
-
-	preview := FormatCommandPreview("mkvmerge", args)
-	r.emitCommandPreview(preview)
-	output, runErr := r.runner.Run(ctx, draft, args, wrappedOutput)
-	return output, streamed.Load(), runErr
 }
 
 func (r *JobRunner) defaultRunMakeMKVDirect(
@@ -583,11 +469,6 @@ func (r *JobRunner) BuildExecutionDraft(req StartRequest) (Draft, error) {
 	return buildExecutionDraft(req)
 }
 
-func (r *JobRunner) defaultBuildMKVMergeArgs(ctx context.Context, draft Draft) ([]string, error) {
-	_ = ctx
-	return BuildMKVMergeArgs(draft), nil
-}
-
 func (r *JobRunner) emitCommandPreview(preview string) {
 	if r == nil || r.onCommandPreview == nil {
 		return
@@ -617,20 +498,7 @@ func (r *JobRunner) CommandPreview(req StartRequest) (string, error) {
 		return "", err
 	}
 
-	if !strings.EqualFold(filepath.Ext(strings.TrimSpace(draft.SourcePath)), ".mkv") {
-		return r.buildDirectCommandPreview(draft), nil
-	}
-
-	draft = withTemporaryOutputPath(draft)
-	buildArgs := r.defaultBuildMKVMergeArgs
-	if r != nil && r.buildMKVMergeArgs != nil {
-		buildArgs = r.buildMKVMergeArgs
-	}
-	args, err := buildArgs(context.Background(), draft)
-	if err != nil {
-		return "", err
-	}
-	return FormatCommandPreview("mkvmerge", args), nil
+	return r.buildDirectCommandPreview(draft), nil
 }
 
 func (r *JobRunner) buildDirectCommandPreview(draft Draft) string {
@@ -656,7 +524,7 @@ func previewOpenFilePath(sourcePath string) string {
 	cleaned := filepath.Clean(strings.TrimSpace(sourcePath))
 	ext := strings.ToLower(filepath.Ext(cleaned))
 	switch ext {
-	case ".iso", ".mkv":
+	case ".iso":
 		return cleaned
 	case ".mpls":
 		dir := filepath.Dir(cleaned)
@@ -685,32 +553,11 @@ func draftHasChineseTracks(draft Draft) bool {
 	return false
 }
 
-func withTemporaryOutputPath(draft Draft) Draft {
-	draft.OutputPath = temporaryOutputPath(draft.OutputPath)
-	return draft
-}
-
-func temporaryOutputPath(finalPath string) string {
-	return strings.TrimSpace(finalPath) + ".tmp"
-}
-
 func (r *JobRunner) finalizeOutput(tempPath, finalPath string) error {
 	if r != nil && r.renameOutput != nil {
 		return r.renameOutput(tempPath, finalPath)
 	}
 	return os.Rename(tempPath, finalPath)
-}
-
-func removeTemporaryOutput(path string) error {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return nil
-	}
-	err := os.Remove(trimmed)
-	if err == nil || errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
 }
 
 func defaultCreateWorkDir(outputPath string) (string, error) {
@@ -802,117 +649,11 @@ func describeFileState(path string) string {
 	return fmt.Sprintf("file(size=%d)", info.Size())
 }
 
-func removeTemporaryOutputWithDiagnostics(path, reason string, emitDiagnostic func(format string, args ...any)) {
-	if emitDiagnostic != nil {
-		emitDiagnostic(
-			"cleanup temporary output after %s path=%s stateBefore=%s",
-			reason,
-			path,
-			describeFileState(path),
-		)
-	}
-	if err := removeTemporaryOutput(path); err != nil {
-		if emitDiagnostic != nil {
-			emitDiagnostic("cleanup temporary output failed path=%s err=%v", path, err)
-		}
-		return
-	}
-	if emitDiagnostic != nil {
-		emitDiagnostic(
-			"cleanup temporary output finished path=%s stateAfter=%s",
-			path,
-			describeFileState(path),
-		)
-	}
-}
-
 func makeMKVSourcePath(draft Draft) string {
 	if strings.TrimSpace(draft.MakeMKVSourcePath) != "" {
 		return strings.TrimSpace(draft.MakeMKVSourcePath)
 	}
 	return strings.TrimSpace(draft.SourcePath)
-}
-
-type MKVMergeRunner struct {
-	Binary string
-}
-
-func (r MKVMergeRunner) Run(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-	return r.runWithOutput(ctx, draft, args, onOutput)
-}
-
-func (r MKVMergeRunner) runWithOutput(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-	_ = draft
-	binary := resolveBinaryName(r.Binary)
-	if len(args) == 0 {
-		return "", errors.New("mkvmerge arguments are required")
-	}
-	cmd := exec.CommandContext(ctx, binary, args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return "", err
-	}
-
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
-
-	var outputMu sync.Mutex
-	var output strings.Builder
-	appendChunk := func(chunk string) {
-		if chunk == "" {
-			return
-		}
-		outputMu.Lock()
-		output.WriteString(chunk)
-		outputMu.Unlock()
-		if onOutput != nil {
-			onOutput(chunk)
-		}
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		streamOutput(stdout, appendChunk)
-	}()
-	go func() {
-		defer wg.Done()
-		streamOutput(stderr, appendChunk)
-	}()
-
-	waitErr := cmd.Wait()
-	wg.Wait()
-	return output.String(), waitErr
-}
-
-func resolveBinaryName(binary string) string {
-	trimmed := strings.TrimSpace(binary)
-	if trimmed == "" {
-		return "mkvmerge"
-	}
-	return trimmed
-}
-
-func streamOutput(reader io.Reader, emit func(string)) {
-	buf := make([]byte, 4096)
-	for {
-		n, err := reader.Read(buf)
-		if n > 0 {
-			emit(string(buf[:n]))
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return
-			}
-			return
-		}
-	}
 }
 
 type executionPayload struct {
@@ -995,13 +736,12 @@ func buildExecutionDraft(req StartRequest) (Draft, error) {
 	if sourcePath == "" {
 		return Draft{}, errors.New("job payload is missing source path")
 	}
+	if strings.EqualFold(filepath.Ext(sourcePath), ".mkv") {
+		return Draft{}, errors.New("only bdmv and iso source payloads are supported")
+	}
 	makeMKVSourcePath := sourcePath
-	if !strings.EqualFold(filepath.Ext(sourcePath), ".mkv") {
-		if !strings.EqualFold(sourceType, "iso") && !strings.EqualFold(filepath.Ext(sourcePath), ".iso") {
-			sourcePath = resolvePlaylistPath(sourcePath, playlistName)
-		}
-	} else {
-		makeMKVSourcePath = ""
+	if !strings.EqualFold(sourceType, "iso") && !strings.EqualFold(filepath.Ext(sourcePath), ".iso") {
+		sourcePath = resolvePlaylistPath(sourcePath, playlistName)
 	}
 
 	outputPath := strings.TrimSpace(payload.OutputPath)
@@ -1032,9 +772,6 @@ func buildExecutionDraft(req StartRequest) (Draft, error) {
 }
 
 func validateMakeMKVCache(draft Draft, sourceType string) error {
-	if strings.EqualFold(filepath.Ext(strings.TrimSpace(draft.SourcePath)), ".mkv") {
-		return nil
-	}
 	if sourceType != "" && !strings.EqualFold(sourceType, "bdmv") && !strings.EqualFold(sourceType, "iso") {
 		return nil
 	}
@@ -1093,7 +830,7 @@ func normalizeRunnerError(err error) string {
 	if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
 		name := strings.TrimSpace(execErr.Name)
 		if name == "" {
-			name = "mkvmerge"
+			name = "makemkvcon"
 		}
 		return name + " executable not found in PATH"
 	}

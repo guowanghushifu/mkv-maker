@@ -13,7 +13,6 @@ type Config struct {
 	OutputDir           string
 	DataDir             string
 	ListenAddr          string
-	RemuxTempDir        string
 	MakeMKVExpireDate   *time.Time
 	MakeMKVPaidKey      string
 	SessionMaxAge       int
@@ -27,7 +26,6 @@ func Load() (Config, error) {
 		OutputDir:           getenvDefault("REMUX_OUTPUT_DIR", "/remux"),
 		DataDir:             getenvDefault("APP_DATA_DIR", "/app/data"),
 		ListenAddr:          getenvDefault("LISTEN_ADDR", ":8080"),
-		RemuxTempDir:        getenvDefault("REMUX_TMP_DIR", "/remux_tmp"),
 		MakeMKVExpireDate:   getenvDate("MAKEMKV_EXPIRE_DATE"),
 		MakeMKVPaidKey:      strings.TrimSpace(os.Getenv("MAKEMKV_PAID_KEY")),
 		SessionMaxAge:       86400,

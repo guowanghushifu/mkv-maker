@@ -39,31 +39,6 @@ func TestLoadAllowsEnablingSecureCookieForHTTPS(t *testing.T) {
 	}
 }
 
-func TestLoadDefaultsRemuxTempDir(t *testing.T) {
-	t.Setenv("APP_PASSWORD", "secret")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load returned error: %v", err)
-	}
-	if cfg.RemuxTempDir != "/remux_tmp" {
-		t.Fatalf("expected default remux temp dir /remux_tmp, got %q", cfg.RemuxTempDir)
-	}
-}
-
-func TestLoadAllowsOverridingRemuxTempDir(t *testing.T) {
-	t.Setenv("APP_PASSWORD", "secret")
-	t.Setenv("REMUX_TMP_DIR", "/custom/remux-tmp")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load returned error: %v", err)
-	}
-	if cfg.RemuxTempDir != "/custom/remux-tmp" {
-		t.Fatalf("expected overridden remux temp dir, got %q", cfg.RemuxTempDir)
-	}
-}
-
 func TestLoadParsesMakeMKVExpireDate(t *testing.T) {
 	t.Setenv("APP_PASSWORD", "secret")
 	t.Setenv("MAKEMKV_EXPIRE_DATE", "2026-04-11")

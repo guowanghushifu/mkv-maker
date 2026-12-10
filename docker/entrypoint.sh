@@ -14,9 +14,6 @@ DEFAULT_GUISERVER_PROFILE=/defaults/guiserver-direct.mmcp.xml
 CRON_LOG=/var/log/makemkv-beta-key.log
 
 mkdir -p "$CONFIG_DIR" "$DATA_DIR"
-if [ -n "${REMUX_TMP_DIR:-}" ]; then
-    mkdir -p "$REMUX_TMP_DIR" || echo "WARNING: failed to prepare optional REMUX_TMP_DIR: $REMUX_TMP_DIR" >&2
-fi
 
 if [ ! -s "$CONFIG_FILE" ]; then
     cp "$DEFAULTS_FILE" "$CONFIG_FILE"

@@ -41,13 +41,10 @@ type StartRequest struct {
 }
 
 type taskState struct {
-	task              Task
-	log               string
-	progressRemainder string
-	makeMKVSaving     bool
-	directProgress    bool
-	cancel            context.CancelFunc
-	stopRequested     bool
+	task          Task
+	log           string
+	cancel        context.CancelFunc
+	stopRequested bool
 }
 
 type Manager struct {
@@ -63,13 +60,9 @@ type Manager struct {
 	beforeSuccessFinalize func()
 }
 
-func NewManager(runner CommandRunner) *Manager {
-	return NewManagerWithTempDir(runner, "")
-}
-
-func NewManagerWithTempDir(runner CommandRunner, tempDir string) *Manager {
+func NewManager() *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	executor := NewJobRunner(runner)
+	executor := NewJobRunner()
 	manager := &Manager{
 		executor: executor,
 		ctx:      ctx,
@@ -77,11 +70,6 @@ func NewManagerWithTempDir(runner CommandRunner, tempDir string) *Manager {
 	}
 	executor.onCommandPreview = manager.updateCommandPreview
 	executor.onProgress = manager.updateDirectProgress
-	if strings.TrimSpace(tempDir) != "" {
-		executor.tempDir = func() string {
-			return tempDir
-		}
-	}
 	return manager
 }
 
@@ -228,14 +216,12 @@ func (m *Manager) execute(ctx context.Context, state *taskState, req StartReques
 
 	m.appendLog(state, logLine("running"))
 	handleOutput := func(chunk string) {
-		m.updateProgressFromOutput(state, chunk)
 		m.appendLog(state, normalizeLogChunk(chunk))
 	}
 	output, streamed, err := m.executor.Execute(ctx, req, handleOutput)
 	if !streamed && output != "" {
 		handleOutput(output)
 	}
-	m.flushProgressRemainder(state)
 
 	if err == nil && m.beforeSuccessFinalize != nil {
 		m.beforeSuccessFinalize()
@@ -350,48 +336,8 @@ func (m *Manager) updateDirectProgress(percent int) {
 	if m.current == nil || m.current.task.Status != "running" {
 		return
 	}
-	m.current.directProgress = true
 	if percent > m.current.task.ProgressPercent {
 		m.current.task.ProgressPercent = percent
-	}
-}
-
-func (m *Manager) updateProgressFromOutput(state *taskState, output string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if state.directProgress || state.task.Status != "running" {
-		return
-	}
-	percents, remainder, saving := extractProgressPercentsFromChunk(state.progressRemainder, output, state.makeMKVSaving)
-	state.progressRemainder = remainder
-	state.makeMKVSaving = saving
-	for _, progress := range percents {
-		if progress > state.task.ProgressPercent {
-			state.task.ProgressPercent = progress
-		}
-	}
-}
-
-func (m *Manager) flushProgressRemainder(state *taskState) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if state.progressRemainder == "" {
-		return
-	}
-	if state.directProgress || state.task.Status != "running" {
-		state.progressRemainder = ""
-		return
-	}
-
-	percents, remainder, saving := extractProgressPercentsFromChunk(state.progressRemainder, "\n", state.makeMKVSaving)
-	state.progressRemainder = remainder
-	state.makeMKVSaving = saving
-	for _, progress := range percents {
-		if progress > state.task.ProgressPercent {
-			state.task.ProgressPercent = progress
-		}
 	}
 }
 

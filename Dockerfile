@@ -82,7 +82,7 @@ RUN chmod 755 \
       /opt/makemkv/bin/makemkv-update-beta-key \
       /opt/makemkv/bin/makemkv-set-key && \
     chmod 644 /etc/cron.d/makemkv-beta-key && \
-    mkdir -p /app/data /bd_input /remux /remux_tmp /config /config/data /defaults /usr/share && \
+    mkdir -p /app/data /bd_input /remux /config /config/data /defaults /usr/share && \
     ln -sfn /opt/makemkv/share/MakeMKV /usr/share/MakeMKV && \
     touch /var/log/makemkv-beta-key.log
 

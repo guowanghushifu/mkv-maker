@@ -60,7 +60,7 @@ func New(cfg config.Config) (*App, error) {
 	)
 	bdinfoHandler := handlers.NewBDInfoHandler()
 	draftsHandler := handlers.NewDraftsHandler()
-	remuxManager := remux.NewManagerWithTempDir(nil, cfg.RemuxTempDir)
+	remuxManager := remux.NewManager()
 	remuxManager.SetMakeMKVExpireDate(makeMKVExpireDate)
 	jobsHandler := handlers.NewJobsHandler(remuxManager, cfg.InputDir, cfg.OutputDir, scanner)
 

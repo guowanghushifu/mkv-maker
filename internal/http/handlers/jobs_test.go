@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/guowanghushifu/mkv-maker/internal/media"
 	"github.com/guowanghushifu/mkv-maker/internal/remux"
@@ -55,73 +53,6 @@ func (s *stubTasksManager) StopCurrent() error {
 		return s.stopFn()
 	}
 	return nil
-}
-
-type stubRunner struct {
-	output string
-	err    error
-	wait   time.Duration
-}
-
-func (r *stubRunner) Run(ctx context.Context, draft remux.Draft, args []string, emit func(string)) (string, error) {
-	_ = args
-	wait := r.wait
-	if wait <= 0 {
-		wait = 50 * time.Millisecond
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		if emit != nil && r.output != "" {
-			emit(r.output)
-		}
-		if r.err == nil {
-			if err := writeSuccessfulTempOutput(draft.OutputPath); err != nil {
-				return r.output, err
-			}
-		}
-		return r.output, r.err
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-}
-
-type controlledRunner struct {
-	started chan struct{}
-	release chan struct{}
-}
-
-func (r *controlledRunner) Run(ctx context.Context, draft remux.Draft, args []string, emit func(string)) (string, error) {
-	_ = args
-	if r.started != nil {
-		select {
-		case <-r.started:
-		default:
-			close(r.started)
-		}
-	}
-	if r.release != nil {
-		select {
-		case <-r.release:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	if emit != nil {
-		emit("ok")
-	}
-	if err := writeSuccessfulTempOutput(draft.OutputPath); err != nil {
-		return "", err
-	}
-	return "ok", nil
-}
-
-func writeSuccessfulTempOutput(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte("muxed"), 0o644)
 }
 
 func TestJobsHandlerCreateReturnsAcceptedTask(t *testing.T) {
@@ -363,7 +294,7 @@ func TestJobsHandlerCreateRejectsPlaylistTraversal(t *testing.T) {
 	}
 	outputRoot := t.TempDir()
 
-	manager := remux.NewManager(&stubRunner{})
+	manager := remux.NewManager()
 	defer manager.Close()
 	h := NewJobsHandler(manager, inputRoot, outputRoot)
 	reqBody := `{
@@ -399,7 +330,7 @@ func TestJobsHandlerCreateRejectsSymlinkEscapeInOutputPath(t *testing.T) {
 		t.Fatalf("symlink failed: %v", err)
 	}
 
-	manager := remux.NewManager(&stubRunner{})
+	manager := remux.NewManager()
 	defer manager.Close()
 	h := NewJobsHandler(manager, inputRoot, outputRoot)
 	reqBody := `{
@@ -435,8 +366,18 @@ func TestJobsHandlerCreateAllowsExistingOutputFile(t *testing.T) {
 		t.Fatalf("write file failed: %v", err)
 	}
 
-	manager := remux.NewManager(&stubRunner{})
-	defer manager.Close()
+	manager := &stubTasksManager{
+		startFn: func(req remux.StartRequest) (remux.Task, error) {
+			return remux.Task{
+				ID:           "task-123",
+				SourceName:   req.SourceName,
+				OutputName:   req.OutputName,
+				OutputPath:   req.OutputPath,
+				PlaylistName: req.PlaylistName,
+				Status:       "running",
+			}, nil
+		},
+	}
 	h := NewJobsHandler(manager, inputRoot, outputRoot)
 	reqBody := `{
 		"source":{"name":"Disc","path":"` + sourcePath + `","type":"bdmv"},
@@ -453,6 +394,9 @@ func TestJobsHandlerCreateAllowsExistingOutputFile(t *testing.T) {
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
 	}
+	if !manager.startCalled {
+		t.Fatal("expected Start to be called")
+	}
 }
 
 func TestJobsHandlerCreateAcceptsLowercasePlaylistFileOnDisk(t *testing.T) {
@@ -466,8 +410,18 @@ func TestJobsHandlerCreateAcceptsLowercasePlaylistFileOnDisk(t *testing.T) {
 	}
 	outputRoot := t.TempDir()
 
-	manager := remux.NewManager(&stubRunner{})
-	defer manager.Close()
+	manager := &stubTasksManager{
+		startFn: func(req remux.StartRequest) (remux.Task, error) {
+			return remux.Task{
+				ID:           "task-123",
+				SourceName:   req.SourceName,
+				OutputName:   req.OutputName,
+				OutputPath:   req.OutputPath,
+				PlaylistName: req.PlaylistName,
+				Status:       "running",
+			}, nil
+		},
+	}
 	h := NewJobsHandler(manager, inputRoot, outputRoot)
 
 	reqBody := `{
@@ -485,10 +439,13 @@ func TestJobsHandlerCreateAcceptsLowercasePlaylistFileOnDisk(t *testing.T) {
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
 	}
+	if !manager.startCalled {
+		t.Fatal("expected Start to be called")
+	}
 }
 
 func TestJobsHandlerCurrentReturnsNotFoundWithoutTask(t *testing.T) {
-	manager := remux.NewManager(&stubRunner{})
+	manager := remux.NewManager()
 	defer manager.Close()
 	h := NewJobsHandler(manager, "/bd_input", "/remux")
 
@@ -580,25 +537,11 @@ func TestJobsHandlerCreateReturnsConflictWhenTaskRunning(t *testing.T) {
 		t.Fatalf("write file failed: %v", err)
 	}
 	outputRoot := t.TempDir()
-	runner := &controlledRunner{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
+	manager := &stubTasksManager{
+		startFn: func(remux.StartRequest) (remux.Task, error) {
+			return remux.Task{}, remux.ErrTaskAlreadyRunning
+		},
 	}
-	manager := remux.NewManager(runner)
-	defer manager.Close()
-	_, _ = manager.Start(remux.StartRequest{
-		SourceName:   "Nightcrawler Disc",
-		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   filepath.Join(outputRoot, "Nightcrawler.mkv"),
-		PlaylistName: "00800.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Nightcrawler Disc","path":"/tmp/Nightcrawler.mkv"},
-			"bdinfo":{"playlistName":"00800.MPLS"},
-			"draft":{"playlistName":"00800.MPLS","video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},"audio":[],"subtitles":[],"makemkv":{"playlistName":"00800.MPLS","titleId":4,"audio":[],"subtitles":[]}},
-			"outputPath":"` + filepath.Join(outputRoot, "Nightcrawler.mkv") + `"
-		}`,
-	})
-	<-runner.started
 
 	h := NewJobsHandler(manager, inputRoot, outputRoot)
 	reqBody := `{
