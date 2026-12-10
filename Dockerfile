@@ -36,7 +36,8 @@ RUN go mod download
 
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -o /out/server ./cmd/server
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -o /out/server ./cmd/server && \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -o /out/mmprobe ./cmd/mmprobe
 
 FROM debian:trixie-slim AS runtime
 WORKDIR /app
@@ -62,12 +63,14 @@ ENV APP_DATA_DIR=/app/data \
     REMUX_OUTPUT_DIR=/remux \
     REMUX_TMP_DIR=/remux_tmp \
     MAKEMKV_EXPIRE_DATE=2027-04-03 \
+    MAKEMKV_MODE=guiserver \
     LISTEN_ADDR=:8080 \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     LANGUAGE=C.UTF-8
 
 COPY --from=go-build /out/server /app/server
+COPY --from=go-build /out/mmprobe /app/mmprobe
 COPY --from=web-build /src/web/dist /app/web/dist
 COPY --from=makemkv-build /opt/makemkv /opt/makemkv
 COPY docker/makemkv/bin/makemkv-update-beta-key /opt/makemkv/bin/makemkv-update-beta-key

@@ -47,6 +47,9 @@ type VisibleTrack struct {
 	Selected    bool   `json:"selected"`
 	Default     bool   `json:"default"`
 	Forced      bool   `json:"forced,omitempty"`
+	// StreamIndex is the MakeMKV track index inside the title (SINFO stream
+	// id / guiserver track slot) the visible track was built from.
+	StreamIndex int `json:"-"`
 }
 
 type TitleView struct {
@@ -334,6 +337,7 @@ func makeVisibleAudio(tracks []TrackInfo) ([]VisibleTrack, error) {
 			CodecLabel:  audioCodecLabel(track),
 			Selected:    true,
 			Default:     isDefaultTrack(track),
+			StreamIndex: track.StreamIndex,
 		})
 	}
 	return visible, nil
@@ -355,6 +359,7 @@ func makeVisibleSubtitles(tracks []TrackInfo) ([]VisibleTrack, error) {
 			Selected:    true,
 			Default:     isDefaultTrack(track),
 			Forced:      isForcedSubtitle(track),
+			StreamIndex: track.StreamIndex,
 		})
 	}
 	return visible, nil

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
+	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 )
 
 const missingMakeMKVTitleID = -1
@@ -36,6 +37,11 @@ type JobRunner struct {
 	onCommandPreview             func(string)
 	buildMKVMergeArgs            func(ctx context.Context, draft Draft) ([]string, error)
 	makeMKVDateOverride          makemkv.CommandDateOverride
+	// makeMKVMode selects how BDMV/ISO sources are exported (MakeMKVMode*).
+	makeMKVMode    string
+	onProgress     func(int)
+	startGuiserver func(onStderr func(string)) (*guiserver.Session, error)
+	runMKVPropEdit func(ctx context.Context, args []string, onOutput func(string)) error
 }
 
 var makemkvconBinaryPath = "/opt/makemkv/bin/makemkvcon"
@@ -56,6 +62,9 @@ func NewJobRunner(runner CommandRunner) *JobRunner {
 	jr.runMakeMKVMKV = jr.defaultRunMakeMKVMKV
 	jr.locateIntermediateMKV = defaultLocateIntermediateMKV
 	jr.buildMKVMergeArgs = jr.defaultBuildMKVMergeArgs
+	jr.makeMKVMode = MakeMKVModeCLI
+	jr.startGuiserver = jr.defaultStartGuiserver
+	jr.runMKVPropEdit = jr.defaultRunMKVPropEdit
 	return jr
 }
 
@@ -73,6 +82,14 @@ func (r *JobRunner) Execute(ctx context.Context, req StartRequest, onOutput func
 	draft, err := r.BuildExecutionDraft(req)
 	if err != nil {
 		return "", false, err
+	}
+
+	if r.usesGuiserver(draft) {
+		err := r.executeGuiserver(ctx, draft, onOutput)
+		if !errors.Is(err, errGuiserverFallback) {
+			return "", true, err
+		}
+		emitDiagnostic("%v; falling back to the makemkvcon mkv + mkvmerge flow", err)
 	}
 
 	executionDraft := withTemporaryOutputPath(draft)
@@ -384,6 +401,9 @@ func (r *JobRunner) CommandPreview(req StartRequest) (string, error) {
 		return "", err
 	}
 
+	if r.usesGuiserver(draft) {
+		return guiserverCommandPreview(draft), nil
+	}
 	draft = withTemporaryOutputPath(draft)
 	if !strings.EqualFold(filepath.Ext(draft.SourcePath), ".mkv") {
 		workingDir := defaultMakeMKVTempDir()

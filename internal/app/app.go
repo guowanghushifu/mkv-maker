@@ -62,6 +62,7 @@ func New(cfg config.Config) (*App, error) {
 	draftsHandler := handlers.NewDraftsHandler()
 	remuxManager := remux.NewManagerWithTempDir(nil, cfg.RemuxTempDir)
 	remuxManager.SetMakeMKVExpireDate(makeMKVExpireDate)
+	remuxManager.SetMakeMKVMode(cfg.MakeMKVMode)
 	jobsHandler := handlers.NewJobsHandler(remuxManager, cfg.InputDir, cfg.OutputDir, scanner)
 
 	router := httpapi.NewRouter(httpapi.Dependencies{

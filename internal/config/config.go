@@ -16,6 +16,7 @@ type Config struct {
 	RemuxTempDir        string
 	MakeMKVExpireDate   *time.Time
 	MakeMKVPaidKey      string
+	MakeMKVMode         string
 	SessionMaxAge       int
 	SessionCookieSecure bool
 }
@@ -30,6 +31,7 @@ func Load() (Config, error) {
 		RemuxTempDir:        getenvDefault("REMUX_TMP_DIR", "/remux_tmp"),
 		MakeMKVExpireDate:   getenvDate("MAKEMKV_EXPIRE_DATE"),
 		MakeMKVPaidKey:      strings.TrimSpace(os.Getenv("MAKEMKV_PAID_KEY")),
+		MakeMKVMode:         getenvDefault("MAKEMKV_MODE", "guiserver"),
 		SessionMaxAge:       86400,
 		SessionCookieSecure: getenvBoolDefault("SESSION_COOKIE_SECURE", false),
 	}

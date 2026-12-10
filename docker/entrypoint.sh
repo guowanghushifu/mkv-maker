@@ -6,6 +6,8 @@ CONFIG_FILE=/config/settings.conf
 CONFIG_LINK=/config/.MakeMKV
 DEFAULTS_FILE=/defaults/settings.conf
 NOCORE_PROFILE=/config/nocore.mmcp.xml
+# guiserver mode cannot take --profile; MakeMKV lists profiles from app_DataDir.
+DATA_NOCORE_PROFILE=/config/data/nocore.mmcp.xml
 DEFAULT_NOCORE_PROFILE=/defaults/nocore.mmcp.xml
 CRON_LOG=/var/log/makemkv-beta-key.log
 REMUX_TMP_DIR=${REMUX_TMP_DIR:-/remux_tmp}
@@ -18,6 +20,10 @@ fi
 
 if [ ! -s "$NOCORE_PROFILE" ]; then
     cp "$DEFAULT_NOCORE_PROFILE" "$NOCORE_PROFILE"
+fi
+
+if [ ! -s "$DATA_NOCORE_PROFILE" ]; then
+    cp "$DEFAULT_NOCORE_PROFILE" "$DATA_NOCORE_PROFILE"
 fi
 
 if [ -L "$CONFIG_LINK" ]; then

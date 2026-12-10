@@ -75,6 +75,7 @@ func NewManagerWithTempDir(runner CommandRunner, tempDir string) *Manager {
 		cancel:   cancel,
 	}
 	executor.onCommandPreview = manager.updateCommandPreview
+	executor.onProgress = manager.updateProgress
 	if strings.TrimSpace(tempDir) != "" {
 		executor.tempDir = func() string {
 			return tempDir
@@ -98,6 +99,14 @@ func (m *Manager) SetMakeMKVExpireDate(expireDate *time.Time) {
 		return
 	}
 	m.executor.makeMKVDateOverride = makemkv.NewCommandDateOverride(expireDate)
+}
+
+// SetMakeMKVMode selects the BDMV/ISO export flow (see NormalizeMakeMKVMode).
+func (m *Manager) SetMakeMKVMode(mode string) {
+	if m == nil || m.executor == nil {
+		return
+	}
+	m.executor.makeMKVMode = NormalizeMakeMKVMode(mode)
 }
 
 // MakeMKVExpireDate returns the effective expiration date configured on the job executor.
@@ -329,6 +338,17 @@ func (m *Manager) updateCommandPreview(preview string) {
 	}
 	if m.latest != nil {
 		m.latest.task.CommandPreview = preview
+	}
+}
+
+func (m *Manager) updateProgress(percent int) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.current != nil {
+		m.current.task.ProgressPercent = percent
 	}
 }
 
