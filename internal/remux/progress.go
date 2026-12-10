@@ -118,3 +118,22 @@ func scaleMakeMKVProgress(progress int) int {
 func scaleMkvmergeProgress(progress int) int {
 	return makeMKVProgressWeight + (progress*mkvmergeProgressWeight)/100
 }
+
+// ScaleDirectProgress converts a direct progress ratio (current/total) into a
+// clamped percentage in [0, 100].
+func ScaleDirectProgress(current, total int) int {
+	if total <= 0 || current <= 0 {
+		return 0
+	}
+	if current >= total {
+		return 100
+	}
+	percent := int((int64(current) * 100) / int64(total))
+	if percent < 0 {
+		return 0
+	}
+	if percent > 100 {
+		return 100
+	}
+	return percent
+}

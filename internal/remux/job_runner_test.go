@@ -2,18 +2,32 @@ package remux
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
+	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 )
+
+func init() {
+	if os.Getenv("GO_WANT_JOBRUNNER_GUISERVER_HELPER") == "1" && len(os.Args) >= 3 && os.Args[1] == "guiserver" {
+		os.Exit(runJobRunnerGuiserverHelper(os.Args[1:]))
+	}
+}
 
 type fileWritingRunner struct {
 	run func(ctx context.Context, draft Draft, args []string, onOutput func(string)) (string, error)
@@ -23,15 +37,501 @@ func (r fileWritingRunner) Run(ctx context.Context, draft Draft, args []string, 
 	return r.run(ctx, draft, args, onOutput)
 }
 
+type guiserverTraceCall struct {
+	Cmd     uint8    `json:"cmd"`
+	Handle  uint64   `json:"handle,omitempty"`
+	Attr    uint32   `json:"attr,omitempty"`
+	Mode    uint32   `json:"mode,omitempty"`
+	State   uint32   `json:"state,omitempty"`
+	Data    string   `json:"data,omitempty"`
+	RawArgs []uint32 `json:"rawArgs,omitempty"`
+}
+
+type guiserverTrace struct {
+	Home            string               `json:"home"`
+	ExpertMode      int32                `json:"expertMode"`
+	SelectedProfile string               `json:"selectedProfile"`
+	OpenFilePath    string               `json:"openFilePath"`
+	OpenFileFlags   uint32               `json:"openFileFlags"`
+	OutputFolder    string               `json:"outputFolder"`
+	SignalExitSeen  bool                 `json:"signalExitSeen"`
+	Calls           []guiserverTraceCall `json:"calls"`
+}
+
+func runJobRunnerGuiserverHelper(args []string) int {
+	if len(args) != 2 || args[0] != "guiserver" || args[1] != guiserver.ABIVersion+"+std" {
+		_, _ = fmt.Fprintf(os.Stderr, "unexpected args: %v\n", args)
+		return 2
+	}
+	if wantHome := os.Getenv("JOBRUNNER_GUISERVER_EXPECT_HOME"); wantHome != "" && os.Getenv("HOME") != wantHome {
+		_, _ = fmt.Fprintf(os.Stderr, "unexpected HOME=%q want=%q\n", os.Getenv("HOME"), wantHome)
+		return 3
+	}
+
+	_, _ = os.Stdout.Write([]byte(guiserver.ABIVersion + ":jobrunner-helper$"))
+	_, _ = os.Stdout.Write([]byte{0x00, 0xaa})
+	var ack [1]byte
+	if _, err := io.ReadFull(os.Stdin, ack[:]); err != nil || ack[0] != 0xbb {
+		_, _ = fmt.Fprintf(os.Stderr, "bad ack: %x err=%v\n", ack[0], err)
+		return 4
+	}
+
+	langBlob := buildJobRunnerTestLangBlob(map[uint32]string{
+		6200: "Title",
+		6201: "Video",
+		6202: "Audio",
+		6203: "Subtitles",
+	})
+
+	profiles := []string{"Default", "MKV Maker Direct"}
+	if rawProfiles := strings.TrimSpace(os.Getenv("JOBRUNNER_GUISERVER_PROFILES")); rawProfiles != "" {
+		profiles = strings.Split(rawProfiles, ",")
+	}
+	scenario := os.Getenv("JOBRUNNER_GUISERVER_SCENARIO")
+	writableVideoName := os.Getenv("JOBRUNNER_GUISERVER_WRITABLE_VIDEO_NAME") != "0"
+	writableOutputName := os.Getenv("JOBRUNNER_GUISERVER_WRITABLE_OUTPUT_NAME") != "0"
+
+	trace := guiserverTrace{
+		Home: os.Getenv("HOME"),
+	}
+	currentProfile := 0
+	outputFileName := "title_t00.mkv"
+	jobPhase := ""
+	idleStep := 0
+	scratch := make([]byte, guiserver.DefaultScratchSize)
+
+	writeTrace := func() {
+		traceFile := strings.TrimSpace(os.Getenv("JOBRUNNER_GUISERVER_TRACE_FILE"))
+		if traceFile == "" {
+			return
+		}
+		if payload, err := json.Marshal(trace); err == nil {
+			_ = os.WriteFile(traceFile, payload, 0o644)
+		}
+	}
+
+	for {
+		cmd, inArgs, inData, err := guiserver.RecvCmd(os.Stdin, scratch)
+		if err != nil {
+			writeTrace()
+			if errors.Is(err, io.EOF) {
+				return 0
+			}
+			_, _ = fmt.Fprintf(os.Stderr, "helper RecvCmd err: %v\n", err)
+			return 5
+		}
+
+		switch cmd {
+		case guiserver.CmdCallSignalExit:
+			trace.SignalExitSeen = true
+			writeTrace()
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, nil, nil)
+			return 0
+
+		case guiserver.CmdCallAppGetString:
+			id := helperArgAt(inArgs, 0)
+			i1 := helperArgAt(inArgs, 1)
+			switch id {
+			case guiserver.VastrInterfaceLanguage:
+				_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{1}, guiserver.EncodeCStr("en"))
+			case guiserver.VastrProfileCount:
+				_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{1}, guiserver.EncodeCStr(fmt.Sprintf("%d", len(profiles))))
+			case guiserver.VastrProfileString:
+				if int(i1) < len(profiles) {
+					_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{1}, guiserver.EncodeCStr(profiles[i1]))
+				} else {
+					_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0}, nil)
+				}
+			case guiserver.VastrCurrentProfile:
+				_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{1}, guiserver.EncodeCStr(fmt.Sprintf("%d", currentProfile)))
+			default:
+				_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0}, nil)
+			}
+
+		case guiserver.CmdCallGetInterfaceLanguageData:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{4096, uint32(len(langBlob))}, langBlob)
+
+		case guiserver.CmdCallUpdateAvailableDrives:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{1}, nil)
+
+		case guiserver.CmdCallSetSettingInt:
+			if helperArgAt(inArgs, 0) == guiserver.SettingAppExpertMode {
+				trace.ExpertMode = int32(helperArgAt(inArgs, 1))
+			}
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, nil, nil)
+
+		case guiserver.CmdCallSetProfile:
+			idx := int(helperArgAt(inArgs, 0))
+			if idx >= 0 && idx < len(profiles) {
+				currentProfile = idx
+				trace.SelectedProfile = strings.TrimSpace(profiles[idx])
+			}
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{uint32(currentProfile)}, nil)
+
+		case guiserver.CmdCallOpenFile:
+			trace.OpenFileFlags = helperArgAt(inArgs, 0)
+			trace.OpenFilePath = guiserver.DecodeCStr(inData)
+			jobPhase = "open"
+			idleStep = 0
+			if !helperRoundTripCallback(guiserver.CmdBackEnterJobMode, []uint32{0}, nil, scratch) {
+				return 6
+			}
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{1}, nil)
+
+		case guiserver.CmdCallSetOutputFolder:
+			trace.OutputFolder = guiserver.DecodeCStr(inData)
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, nil, nil)
+
+		case guiserver.CmdCallSaveAllSelectedTitlesToMkv:
+			if trace.OutputFolder == "" {
+				_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0}, nil)
+				continue
+			}
+			jobPhase = "save"
+			idleStep = 0
+			if !helperRoundTripCallback(guiserver.CmdBackEnterJobMode, []uint32{0}, nil, scratch) {
+				return 6
+			}
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{1}, nil)
+
+		case guiserver.CmdCallOnIdle:
+			switch jobPhase {
+			case "open":
+				idleStep++
+				if idleStep == 1 {
+					// Emit open-phase progress that JobRunner must ignore until saving starts.
+					if !helperRoundTripCallback(guiserver.CmdBackUpdateTotalBar, []uint32{guiserver.ProgressMaxValue}, nil, scratch) {
+						return 6
+					}
+				} else {
+					loT0, hiT0 := guiserver.EncodeHandle(0x1000)
+					loT1, hiT1 := guiserver.EncodeHandle(0x1001)
+					loC0, hiC0 := guiserver.EncodeHandle(0x1100)
+					loC1, hiC1 := guiserver.EncodeHandle(0x1101)
+					loV, hiV := guiserver.EncodeHandle(0x2000)
+					loA0, hiA0 := guiserver.EncodeHandle(0x2001)
+					loACore, hiACore := guiserver.EncodeHandle(0x2002)
+					loA1, hiA1 := guiserver.EncodeHandle(0x2003)
+					loS0, hiS0 := guiserver.EncodeHandle(0x2004)
+					loSFrc, hiSFrc := guiserver.EncodeHandle(0x2005)
+					loS1, hiS1 := guiserver.EncodeHandle(0x2006)
+					if !helperRoundTripCallback(guiserver.CmdBackSetTitleCollInfo, []uint32{0x1, 0, 2}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTitleInfo, []uint32{0, loT0, hiT0, 0, 0, loC0, hiC0}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTitleInfo, []uint32{1, loT1, hiT1, 7, 1, loC1, hiC1}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTrackInfo, []uint32{1, 0, loV, hiV}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTrackInfo, []uint32{1, 1, loA0, hiA0}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTrackInfo, []uint32{1, 2, loACore, hiACore}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTrackInfo, []uint32{1, 3, loA1, hiA1}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTrackInfo, []uint32{1, 4, loS0, hiS0}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTrackInfo, []uint32{1, 5, loSFrc, hiSFrc}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackSetTrackInfo, []uint32{1, 6, loS1, hiS1}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackLeaveJobMode, nil, nil, scratch) {
+						return 6
+					}
+					jobPhase = ""
+				}
+
+			case "save":
+				idleStep++
+				if idleStep == 1 {
+					if !helperRoundTripCallback(guiserver.CmdBackReportUiMessage, []uint32{2, guiserver.UIMsgBoxOK, 0, 0}, guiserver.EncodeCStr("Saving 1 titles into directory "+trace.OutputFolder), scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackUpdateTotalBar, []uint32{16384}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackUpdateTotalBar, []uint32{32768}, nil, scratch) {
+						return 6
+					}
+				} else if scenario == "save_fail" {
+					_ = helperRoundTripCallback(guiserver.CmdBackReportUiMessage, []uint32{3, guiserver.UIMsgBoxError, 0, 0}, guiserver.EncodeCStr("Copy failed on disc read"), scratch)
+					writeTrace()
+					_ = guiserver.SendCmd(os.Stdout, guiserver.CmdBackExit, nil, nil)
+					return 0
+				} else {
+					if scenario != "no_mkv" {
+						if err := os.MkdirAll(trace.OutputFolder, 0o755); err != nil {
+							return 8
+						}
+						targetFile := filepath.Join(trace.OutputFolder, outputFileName)
+						if err := os.WriteFile(targetFile, []byte("guiserver-mkv-data"), 0o644); err != nil {
+							return 8
+						}
+					}
+					if !helperRoundTripCallback(guiserver.CmdBackUpdateTotalBar, []uint32{guiserver.ProgressMaxValue}, nil, scratch) ||
+						!helperRoundTripCallback(guiserver.CmdBackLeaveJobMode, nil, nil, scratch) {
+						return 6
+					}
+					jobPhase = ""
+				}
+			}
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, nil, nil)
+
+		case guiserver.CmdCallGetUiItemState:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{guiserver.UiItemStateEnabled}, nil)
+
+		case guiserver.CmdCallSetUiItemState:
+			h := guiserver.DecodeHandle(helperArgAt(inArgs, 0), helperArgAt(inArgs, 1))
+			trace.Calls = append(trace.Calls, guiserverTraceCall{
+				Cmd:    cmd,
+				Handle: h,
+				State:  helperArgAt(inArgs, 2),
+			})
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, nil, nil)
+
+		case guiserver.CmdCallGetUiItemInfo:
+			h := guiserver.DecodeHandle(helperArgAt(inArgs, 0), helperArgAt(inArgs, 1))
+			attr := helperArgAt(inArgs, 2)
+			sendJobRunnerHelperAttr(h, attr, writableVideoName, writableOutputName)
+
+		case guiserver.CmdCallSetUiItemInfo:
+			h := guiserver.DecodeHandle(helperArgAt(inArgs, 0), helperArgAt(inArgs, 1))
+			attr := helperArgAt(inArgs, 2)
+			mode := helperArgAt(inArgs, 3)
+			if attr == guiserver.AttrMkvFlags && len(inData) == 0 && mode != guiserver.SetUiInfoModeEmpty {
+				_, _ = fmt.Fprintf(os.Stderr, "expected Mode=0 for empty AttrMkvFlags, got mode=%d\n", mode)
+				return 7
+			}
+			val := guiserver.DecodeCStr(inData)
+			if h == 0x1001 && attr == guiserver.AttrOutputFileName && mode == guiserver.SetUiInfoModeSet && val != "" {
+				outputFileName = val
+			}
+			trace.Calls = append(trace.Calls, guiserverTraceCall{
+				Cmd:    cmd,
+				Handle: h,
+				Attr:   attr,
+				Mode:   mode,
+				Data:   val,
+			})
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{guiserver.UpdateHintItem}, nil)
+
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0}, nil)
+		}
+	}
+}
+
+func sendJobRunnerHelperAttr(h uint64, attr uint32, writableVideoName, writableOutputName bool) {
+	wVideo := uint32(0)
+	if writableVideoName {
+		wVideo = 1
+	}
+	wOut := uint32(0)
+	if writableOutputName {
+		wOut = 1
+	}
+
+	switch h {
+	case 0x1000: // Other title 00001.mpls
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6200, 0, 0}, nil)
+		case guiserver.AttrSourceFileName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("00001.mpls"))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	case 0x1001: // Target title 00801.mpls
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6200, 0, 0}, nil)
+		case guiserver.AttrSourceFileName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("00801.mpls"))
+		case guiserver.AttrOutputFileName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, wOut}, guiserver.EncodeCStr("title_t00.mkv"))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	case 0x2000: // Video j==0
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6201, 0, 0}, nil)
+		case guiserver.AttrName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, wVideo}, guiserver.EncodeCStr("Video"))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	case 0x2001: // Visible Audio 0: English TrueHD
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6202, 0, 0}, nil)
+		case guiserver.AttrName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr("English Atmos"))
+		case guiserver.AttrLangCode:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr("eng"))
+		case guiserver.AttrLangName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("English"))
+		case guiserver.AttrCodecId:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("A_TRUEHD"))
+		case guiserver.AttrCodecShort:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("TrueHD"))
+		case guiserver.AttrAudioChannelsCount:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("8"))
+		case guiserver.AttrAudioChannelLayoutName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("7.1"))
+		case guiserver.AttrOrderWeight, guiserver.AttrMkvFlags:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr(""))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	case 0x2002: // Hidden Core Audio
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6202, 0, 0}, nil)
+		case guiserver.AttrCodecId:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("A_AC3"))
+		case guiserver.AttrStreamFlags:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr(fmt.Sprintf("%d", guiserver.StreamFlagCoreAudio|guiserver.StreamFlagDerivedStream)))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	case 0x2003: // Visible Audio 1: Chinese DTS-HD MA
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6202, 0, 0}, nil)
+		case guiserver.AttrName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr("Chinese DTS"))
+		case guiserver.AttrLangCode:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr("chi"))
+		case guiserver.AttrLangName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("Chinese"))
+		case guiserver.AttrCodecId:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("A_DTS"))
+		case guiserver.AttrCodecShort:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("DTS-HD MA"))
+		case guiserver.AttrAudioChannelsCount:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("8"))
+		case guiserver.AttrAudioChannelLayoutName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("7.1"))
+		case guiserver.AttrOrderWeight, guiserver.AttrMkvFlags:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr(""))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	case 0x2004: // Visible Subtitle 0: English PGS
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6203, 0, 0}, nil)
+		case guiserver.AttrName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr("English PGS"))
+		case guiserver.AttrLangCode:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr("eng"))
+		case guiserver.AttrLangName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("English"))
+		case guiserver.AttrOrderWeight, guiserver.AttrMkvFlags:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr(""))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	case 0x2005: // Hidden Forced Subtitle
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6203, 0, 0}, nil)
+		case guiserver.AttrLangCode:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("chi"))
+		case guiserver.AttrStreamFlags:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr(fmt.Sprintf("%d", guiserver.StreamFlagForcedSubtitles|guiserver.StreamFlagDerivedStream)))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	case 0x2006: // Visible Subtitle 1: Chinese PGS
+		switch attr {
+		case guiserver.AttrType:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6203, 0, 0}, nil)
+		case guiserver.AttrName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr("Chinese PGS"))
+		case guiserver.AttrLangCode:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr("chi"))
+		case guiserver.AttrLangName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("Chinese"))
+		case guiserver.AttrOrderWeight, guiserver.AttrMkvFlags:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 1}, guiserver.EncodeCStr(""))
+		default:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+		}
+
+	default:
+		_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 0, 0}, nil)
+	}
+}
+
+func helperRoundTripCallback(cmd uint8, args []uint32, data []byte, scratch []byte) bool {
+	if err := guiserver.SendCmd(os.Stdout, cmd, args, data); err != nil {
+		return false
+	}
+	replyCmd, _, _, err := guiserver.RecvCmd(os.Stdin, scratch)
+	return err == nil && replyCmd == guiserver.CmdClientDone
+}
+
+func helperArgAt(args []uint32, idx int) uint32 {
+	if idx < 0 || idx >= len(args) {
+		return 0
+	}
+	return args[idx]
+}
+
+func buildJobRunnerTestLangBlob(entries map[uint32]string) []byte {
+	keys := make([]uint32, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	count := len(keys)
+	headerBytes := (1 + 2*count) * 4
+	raw := make([]byte, headerBytes)
+	binary.LittleEndian.PutUint32(raw[0:4], uint32(count))
+
+	for i, k := range keys {
+		for len(raw)%4 != 0 {
+			raw = append(raw, 0)
+		}
+		u32Off := uint32(len(raw) / 4)
+		binary.LittleEndian.PutUint32(raw[(1+i)*4:(2+i)*4], k)
+		binary.LittleEndian.PutUint32(raw[(1+count+i)*4:(2+count+i)*4], u32Off)
+
+		encoded := utf16.Encode([]rune(entries[k]))
+		encoded = append(encoded, 0)
+		for _, u := range encoded {
+			var b [2]byte
+			binary.LittleEndian.PutUint16(b[:], u)
+			raw = append(raw, b[:]...)
+		}
+	}
+
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	_, _ = zw.Write(raw)
+	_ = zw.Close()
+	return compressed.Bytes()
+}
+
+func marshalPayload(t *testing.T, payload any) string {
+	t.Helper()
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	return string(encoded)
+}
+
 func TestBuildExecutionDraftUsesExistingPlaylistPathCaseInsensitive(t *testing.T) {
 	inputRoot := t.TempDir()
 	sourcePath := filepath.Join(inputRoot, "Disc", "BDMV")
 	playlistPath := filepath.Join(sourcePath, "PLAYLIST", "00801.mpls")
+	entryPath := filepath.Join(sourcePath, "index.bdmv")
 	if err := os.MkdirAll(filepath.Dir(playlistPath), 0o755); err != nil {
 		t.Fatalf("mkdir failed: %v", err)
 	}
 	if err := os.WriteFile(playlistPath, []byte("playlist"), 0o644); err != nil {
 		t.Fatalf("write file failed: %v", err)
+	}
+	if err := os.WriteFile(entryPath, []byte("bdmv"), 0o644); err != nil {
+		t.Fatalf("write entry failed: %v", err)
 	}
 
 	runner := NewJobRunner(&stubRunner{})
@@ -40,7 +540,18 @@ func TestBuildExecutionDraftUsesExistingPlaylistPathCaseInsensitive(t *testing.T
 		OutputName:   "Disc.mkv",
 		OutputPath:   "/remux/Disc.mkv",
 		PlaylistName: "00801.MPLS",
-		PayloadJSON:  strings.Replace(validPayloadJSON("Disc", sourcePath, "00801.MPLS", "/remux/Disc.mkv"), `"titleId":0`, `"titleId":4`, 1),
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Disc", "path": sourcePath, "type": "bdmv"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"playlistName": "00801.MPLS",
+				"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+				"audio":        []any{},
+				"subtitles":    []any{},
+				"makemkv":      map[string]any{"playlistName": "00801.MPLS", "titleId": 4, "audio": []any{}, "subtitles": []any{}},
+			},
+			"outputPath": "/remux/Disc.mkv",
+		}),
 	}
 
 	draft, err := runner.BuildExecutionDraft(req)
@@ -50,16 +561,25 @@ func TestBuildExecutionDraftUsesExistingPlaylistPathCaseInsensitive(t *testing.T
 	if draft.SourcePath != playlistPath {
 		t.Fatalf("expected SourcePath %q, got %q", playlistPath, draft.SourcePath)
 	}
+	if draft.MakeMKVSourcePath != sourcePath {
+		t.Fatalf("expected MakeMKVSourcePath %q, got %q", sourcePath, draft.MakeMKVSourcePath)
+	}
 
 	preview, err := runner.CommandPreview(req)
 	if err != nil {
 		t.Fatalf("CommandPreview returned error: %v", err)
 	}
-	if !strings.HasPrefix(preview, "makemkvcon\n") {
-		t.Fatalf("expected stage-one MakeMKV preview, got %q", preview)
+	if !strings.HasPrefix(preview, "makemkvcon guiserver A0001+std\n") {
+		t.Fatalf("expected single-pass guiserver preview, got %q", preview)
 	}
-	if !strings.Contains(preview, "file:"+filepath.Dir(sourcePath)) {
-		t.Fatalf("expected preview to contain MakeMKV source %q, got %q", filepath.Dir(sourcePath), preview)
+	if !strings.Contains(preview, entryPath) {
+		t.Fatalf("expected preview to contain open path %q, got %q", entryPath, preview)
+	}
+	if !strings.Contains(preview, "00801.MPLS") || !strings.Contains(preview, "/remux/Disc.mkv") {
+		t.Fatalf("expected preview to contain playlist and output path, got %q", preview)
+	}
+	if strings.Contains(preview, "mkvpropedit") {
+		t.Fatalf("did not expect mkvpropedit hint when no Chinese tracks are selected, got %q", preview)
 	}
 }
 
@@ -70,18 +590,18 @@ func TestBuildExecutionDraftPreservesISOPathForMakeMKVStage(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   "/remux/Nightcrawler.mkv",
 		PlaylistName: "00800.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Nightcrawler","path":"/bd_input/Nightcrawler.iso","type":"iso"},
-			"bdinfo":{"playlistName":"00800.MPLS"},
-			"draft":{
-				"playlistName":"00800.MPLS",
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-				"audio":[],
-				"subtitles":[],
-				"makemkv":{"playlistName":"00800.MPLS","titleId":4,"audio":[],"subtitles":[]}
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Nightcrawler", "path": "/bd_input/Nightcrawler.iso", "type": "iso"},
+			"bdinfo": map[string]any{"playlistName": "00800.MPLS"},
+			"draft": map[string]any{
+				"playlistName": "00800.MPLS",
+				"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+				"audio":        []any{},
+				"subtitles":    []any{},
+				"makemkv":      map[string]any{"playlistName": "00800.MPLS", "titleId": 4, "audio": []any{}, "subtitles": []any{}},
 			},
-			"outputPath":"/remux/Nightcrawler.mkv"
-		}`,
+			"outputPath": "/remux/Nightcrawler.mkv",
+		}),
 	}
 
 	draft, err := runner.BuildExecutionDraft(req)
@@ -99,11 +619,56 @@ func TestBuildExecutionDraftPreservesISOPathForMakeMKVStage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CommandPreview returned error: %v", err)
 	}
-	if !strings.HasPrefix(preview, "makemkvcon\n") {
-		t.Fatalf("expected stage-one MakeMKV preview, got %q", preview)
+	if !strings.HasPrefix(preview, "makemkvcon guiserver A0001+std\n") {
+		t.Fatalf("expected single-pass guiserver preview, got %q", preview)
 	}
-	if !strings.Contains(preview, "file:/bd_input/Nightcrawler.iso") {
-		t.Fatalf("expected preview to contain ISO MakeMKV source, got %q", preview)
+	wantISO := filepath.Clean("/bd_input/Nightcrawler.iso")
+	if !strings.Contains(preview, wantISO) {
+		t.Fatalf("expected preview to contain ISO open path %q, got %q", wantISO, preview)
+	}
+}
+
+func TestJobRunnerCommandPreviewShowsPropEditHintOnlyForSelectedChineseTracks(t *testing.T) {
+	runner := NewJobRunner(&stubRunner{})
+	makeReq := func(audioLang string, audioSelected bool, subLang string, subSelected bool) StartRequest {
+		return StartRequest{
+			SourceName:   "Disc",
+			OutputName:   "Disc.mkv",
+			OutputPath:   "/remux/Disc.mkv",
+			PlaylistName: "00800.MPLS",
+			PayloadJSON: marshalPayload(t, map[string]any{
+				"source": map[string]any{"name": "Disc", "path": "/bd_input/Disc.iso", "type": "iso"},
+				"bdinfo": map[string]any{"playlistName": "00800.MPLS"},
+				"draft": map[string]any{
+					"playlistName": "00800.MPLS",
+					"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+					"audio": []any{
+						map[string]any{"id": "A1", "sourceIndex": 0, "name": "Audio", "language": audioLang, "selected": audioSelected},
+					},
+					"subtitles": []any{
+						map[string]any{"id": "S1", "sourceIndex": 0, "name": "Sub", "language": subLang, "selected": subSelected},
+					},
+					"makemkv": map[string]any{"playlistName": "00800.MPLS", "titleId": 0, "audio": []any{}, "subtitles": []any{}},
+				},
+				"outputPath": "/remux/Disc.mkv",
+			}),
+		}
+	}
+
+	previewWithChinese, err := runner.CommandPreview(makeReq("eng", true, "chi", true))
+	if err != nil {
+		t.Fatalf("CommandPreview returned error: %v", err)
+	}
+	if !strings.Contains(previewWithChinese, "+ mkvpropedit zh-Hans") {
+		t.Fatalf("expected + mkvpropedit zh-Hans in preview, got %q", previewWithChinese)
+	}
+
+	previewUnselectedChinese, err := runner.CommandPreview(makeReq("eng", true, "zh-Hans", false))
+	if err != nil {
+		t.Fatalf("CommandPreview returned error: %v", err)
+	}
+	if strings.Contains(previewUnselectedChinese, "+ mkvpropedit zh-Hans") {
+		t.Fatalf("did not expect + mkvpropedit zh-Hans for unselected track, got %q", previewUnselectedChinese)
 	}
 }
 
@@ -114,18 +679,18 @@ func TestBuildExecutionDraftMarksMissingMakeMKVTitleIDAsInvalidSentinel(t *testi
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   "/remux/Nightcrawler.mkv",
 		PlaylistName: "00800.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Nightcrawler","path":"/bd_input/Nightcrawler.iso","type":"iso"},
-			"bdinfo":{"playlistName":"00800.MPLS"},
-			"draft":{
-				"playlistName":"00800.MPLS",
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-				"audio":[],
-				"subtitles":[],
-				"makemkv":{"playlistName":"00800.MPLS","audio":[],"subtitles":[]}
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Nightcrawler", "path": "/bd_input/Nightcrawler.iso", "type": "iso"},
+			"bdinfo": map[string]any{"playlistName": "00800.MPLS"},
+			"draft": map[string]any{
+				"playlistName": "00800.MPLS",
+				"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+				"audio":        []any{},
+				"subtitles":    []any{},
+				"makemkv":      map[string]any{"playlistName": "00800.MPLS", "audio": []any{}, "subtitles": []any{}},
 			},
-			"outputPath":"/remux/Nightcrawler.mkv"
-		}`,
+			"outputPath": "/remux/Nightcrawler.mkv",
+		}),
 	}
 
 	draft, err := runner.BuildExecutionDraft(req)
@@ -137,78 +702,6 @@ func TestBuildExecutionDraftMarksMissingMakeMKVTitleIDAsInvalidSentinel(t *testi
 	}
 }
 
-func TestJobRunnerCommandPreviewDoesNotLookUpMakeMKVTitleIDWhenCacheTitleIDIsZeroForISO(t *testing.T) {
-	runner := NewJobRunner(&stubRunner{})
-	runner.runMakeMKVInfo = func(_ context.Context, sourcePath string) ([]byte, error) {
-		t.Fatalf("did not expect MakeMKV info lookup for cached title id 0: %q", sourcePath)
-		return nil, nil
-	}
-
-	req := StartRequest{
-		SourceName:   "Nightcrawler",
-		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
-		PlaylistName: "00800.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Nightcrawler","path":"/bd_input/Nightcrawler.iso","type":"iso"},
-			"bdinfo":{"playlistName":"00800.MPLS"},
-			"draft":{
-				"playlistName":"00800.MPLS",
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-				"audio":[],
-				"subtitles":[],
-				"makemkv":{"playlistName":"00800.MPLS","titleId":0,"audio":[],"subtitles":[]}
-			},
-			"outputPath":"/remux/Nightcrawler.mkv"
-		}`,
-	}
-
-	preview, err := runner.CommandPreview(req)
-	if err != nil {
-		t.Fatalf("CommandPreview returned error: %v", err)
-	}
-	if !strings.Contains(preview, "\n  0\n") {
-		t.Fatalf("expected preview to preserve cached MakeMKV title id 0, got %q", preview)
-	}
-}
-
-func TestJobRunnerCommandPreviewLooksUpMakeMKVTitleIDWhenCacheTitleIDIsMissingForISO(t *testing.T) {
-	runner := NewJobRunner(&stubRunner{})
-	runner.runMakeMKVInfo = func(_ context.Context, sourcePath string) ([]byte, error) {
-		if sourcePath != "/bd_input/Nightcrawler.iso" {
-			t.Fatalf("expected ISO source path for MakeMKV info lookup, got %q", sourcePath)
-		}
-		return []byte(`TINFO:4,16,0,"00800"`), nil
-	}
-
-	req := StartRequest{
-		SourceName:   "Nightcrawler",
-		OutputName:   "Nightcrawler.mkv",
-		OutputPath:   "/remux/Nightcrawler.mkv",
-		PlaylistName: "00800.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Nightcrawler","path":"/bd_input/Nightcrawler.iso","type":"iso"},
-			"bdinfo":{"playlistName":"00800.MPLS"},
-			"draft":{
-				"playlistName":"00800.MPLS",
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-				"audio":[],
-				"subtitles":[],
-				"makemkv":{"playlistName":"00800.MPLS","audio":[],"subtitles":[]}
-			},
-			"outputPath":"/remux/Nightcrawler.mkv"
-		}`,
-	}
-
-	preview, err := runner.CommandPreview(req)
-	if err != nil {
-		t.Fatalf("CommandPreview returned error: %v", err)
-	}
-	if !strings.Contains(preview, "\n  4\n") {
-		t.Fatalf("expected preview to use looked-up MakeMKV title id 4, got %q", preview)
-	}
-}
-
 func TestBuildExecutionDraftPreservesMakeMKVCacheAndSourceIndexes(t *testing.T) {
 	runner := NewJobRunner(&stubRunner{})
 	req := StartRequest{
@@ -216,26 +709,26 @@ func TestBuildExecutionDraftPreservesMakeMKVCacheAndSourceIndexes(t *testing.T) 
 		OutputName:   "Disc.mkv",
 		OutputPath:   "/remux/Disc.mkv",
 		PlaylistName: "00801.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Disc","path":"/bd_input/Disc","type":"bdmv"},
-			"bdinfo":{"playlistName":"00801.MPLS"},
-			"draft":{
-				"title":"Disc",
-				"playlistName":"00801.MPLS",
-				"dvMergeEnabled":true,
-				"segmentPaths":["/bd_input/Disc/BDMV/STREAM/00001.m2ts"],
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p","hdrType":"DV.HDR"},
-				"audio":[{"id":"A1","sourceIndex":0,"name":"English Atmos","language":"eng","codecLabel":"TrueHD.7.1","default":true,"selected":true}],
-				"subtitles":[{"id":"S1","sourceIndex":1,"name":"English","language":"eng","default":false,"selected":true,"forced":true}],
-				"makemkv":{
-					"playlistName":"00801.MPLS",
-					"titleId":3,
-					"audio":[{"id":"A1","sourceIndex":0,"name":"English Atmos","language":"eng","codecLabel":"TrueHD.7.1","default":true,"selected":true}],
-					"subtitles":[{"id":"S1","sourceIndex":1,"name":"English","language":"eng","default":false,"selected":true,"forced":true}]
-				}
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Disc", "path": "/bd_input/Disc", "type": "bdmv"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"title":          "Disc",
+				"playlistName":   "00801.MPLS",
+				"dvMergeEnabled": true,
+				"segmentPaths":   []string{"/bd_input/Disc/BDMV/STREAM/00001.m2ts"},
+				"video":          map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p", "hdrType": "DV.HDR"},
+				"audio":          []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English Atmos", "language": "eng", "codecLabel": "TrueHD.7.1", "default": true, "selected": true}},
+				"subtitles":      []any{map[string]any{"id": "S1", "sourceIndex": 1, "name": "English", "language": "eng", "default": false, "selected": true, "forced": true}},
+				"makemkv": map[string]any{
+					"playlistName": "00801.MPLS",
+					"titleId":      3,
+					"audio":        []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English Atmos", "language": "eng", "codecLabel": "TrueHD.7.1", "default": true, "selected": true}},
+					"subtitles":    []any{map[string]any{"id": "S1", "sourceIndex": 1, "name": "English", "language": "eng", "default": false, "selected": true, "forced": true}},
+				},
 			},
-			"outputPath":"/remux/Disc.mkv"
-		}`,
+			"outputPath": "/remux/Disc.mkv",
+		}),
 	}
 
 	draft, err := runner.BuildExecutionDraft(req)
@@ -266,12 +759,7 @@ func TestBuildExecutionDraftPreservesIntermediateMKVSourcePath(t *testing.T) {
 		OutputName:   "Disc.mkv",
 		OutputPath:   "/remux/Disc.mkv",
 		PlaylistName: "00801.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Disc","path":"/tmp/intermediate.mkv"},
-			"bdinfo":{"playlistName":"00801.MPLS"},
-			"draft":{"playlistName":"00801.MPLS","video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},"audio":[],"subtitles":[]},
-			"outputPath":"/remux/Disc.mkv"
-		}`,
+		PayloadJSON:  validIntermediatePayloadJSON("Disc", "/tmp/intermediate.mkv", "00801.MPLS", "/remux/Disc.mkv"),
 	}
 
 	draft, err := runner.BuildExecutionDraft(req)
@@ -280,6 +768,62 @@ func TestBuildExecutionDraftPreservesIntermediateMKVSourcePath(t *testing.T) {
 	}
 	if draft.SourcePath != "/tmp/intermediate.mkv" {
 		t.Fatalf("expected intermediate mkv source path to be preserved, got %q", draft.SourcePath)
+	}
+}
+
+func TestBuildExecutionDraftRequiresMakeMKVCacheForBDMVSource(t *testing.T) {
+	runner := NewJobRunner(&stubRunner{})
+	req := StartRequest{
+		SourceName:   "Disc",
+		OutputName:   "Disc.mkv",
+		OutputPath:   "/remux/Disc.mkv",
+		PlaylistName: "00801.MPLS",
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Disc", "path": "/bd_input/Disc", "type": "bdmv"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"title":        "Disc",
+				"playlistName": "00801.MPLS",
+				"audio":        []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English", "language": "eng", "selected": true}},
+				"subtitles":    []any{map[string]any{"id": "S1", "sourceIndex": 1, "name": "English", "language": "eng", "selected": true}},
+			},
+			"outputPath": "/remux/Disc.mkv",
+		}),
+	}
+
+	_, err := runner.BuildExecutionDraft(req)
+	if err == nil || !strings.Contains(err.Error(), "makemkv cache") {
+		t.Fatalf("expected missing makemkv cache error, got %v", err)
+	}
+}
+
+func TestBuildExecutionDraftRejectsMismatchedMakeMKVPlaylist(t *testing.T) {
+	runner := NewJobRunner(&stubRunner{})
+	req := StartRequest{
+		SourceName:   "Disc",
+		OutputName:   "Disc.mkv",
+		OutputPath:   "/remux/Disc.mkv",
+		PlaylistName: "00801.MPLS",
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Disc", "path": "/bd_input/Disc", "type": "bdmv"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"title":        "Disc",
+				"playlistName": "00801.MPLS",
+				"audio":        []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English", "language": "eng", "selected": true}},
+				"makemkv": map[string]any{
+					"playlistName": "00001.MPLS",
+					"titleId":      3,
+					"audio":        []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English", "language": "eng", "selected": true}},
+				},
+			},
+			"outputPath": "/remux/Disc.mkv",
+		}),
+	}
+
+	_, err := runner.BuildExecutionDraft(req)
+	if err == nil || !strings.Contains(err.Error(), "makemkv cache playlist") {
+		t.Fatalf("expected mismatched playlist error, got %v", err)
 	}
 }
 
@@ -305,12 +849,11 @@ func TestJobRunnerCommandPreviewUsesTemporaryOutputPath(t *testing.T) {
 	}
 }
 
-func TestJobRunnerCommandPreviewForIntermediateMKVDoesNotInspectTracks(t *testing.T) {
+func TestJobRunnerCommandPreviewForIntermediateMKVDoesNotRunDirectGuiserver(t *testing.T) {
 	runner := NewJobRunner(&stubRunner{})
-	called := false
-	runner.inspectIntermediateTrackJSON = func(_ context.Context, path string) ([]byte, error) {
-		called = true
-		return nil, errors.New("unexpected inspect call: " + path)
+	runner.runMakeMKVDirect = func(context.Context, Draft, string, func(string), func(int)) (guiserver.ApplyResult, error) {
+		t.Fatal("expected CommandPreview not to invoke runMakeMKVDirect")
+		return guiserver.ApplyResult{}, nil
 	}
 	req := StartRequest{
 		SourceName:   "Disc",
@@ -323,9 +866,6 @@ func TestJobRunnerCommandPreviewForIntermediateMKVDoesNotInspectTracks(t *testin
 	preview, err := runner.CommandPreview(req)
 	if err != nil {
 		t.Fatalf("CommandPreview returned error: %v", err)
-	}
-	if called {
-		t.Fatal("expected CommandPreview not to inspect intermediate mkv tracks")
 	}
 	if !strings.HasPrefix(preview, "mkvmerge\n") {
 		t.Fatalf("expected mkvmerge preview, got %q", preview)
@@ -590,305 +1130,147 @@ func TestJobRunnerExecuteLogsSecondPassDiagnosticsOnFailure(t *testing.T) {
 	}
 }
 
-func TestClearDirectoryContentsIfPresentPreservesRootDirectory(t *testing.T) {
-	tempDir := t.TempDir()
-	childFile := filepath.Join(tempDir, "stale.mkv")
-	childDir := filepath.Join(tempDir, "nested")
-	childNestedFile := filepath.Join(childDir, "old.txt")
-
-	if err := os.WriteFile(childFile, []byte("stale"), 0o644); err != nil {
-		t.Fatalf("WriteFile failed: %v", err)
-	}
-	if err := os.MkdirAll(childDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll failed: %v", err)
-	}
-	if err := os.WriteFile(childNestedFile, []byte("nested"), 0o644); err != nil {
-		t.Fatalf("WriteFile failed: %v", err)
-	}
-
-	if err := clearDirectoryContentsIfPresent(tempDir); err != nil {
-		t.Fatalf("clearDirectoryContentsIfPresent returned error: %v", err)
+func TestBuildDirectExportSpecPreservesSliceOrderAndValidatesSourceIndex(t *testing.T) {
+	title := guiserver.Title{
+		Index:          1,
+		Handle:         0x1001,
+		SourceFileName: "00801.mpls",
+		Tracks: []guiserver.Track{
+			{Index: 0, Handle: 0x2000, Type: "Video"},
+			{Index: 1, Handle: 0x2001, Type: "Audio", CodecID: "A_TRUEHD", LangCode: "eng"},
+			{Index: 2, Handle: 0x2002, Type: "Audio", CodecID: "A_AC3", StreamFlags: guiserver.StreamFlagCoreAudio | guiserver.StreamFlagDerivedStream},
+			{Index: 3, Handle: 0x2003, Type: "Audio", CodecID: "A_DTS", LangCode: "chi"},
+			{Index: 4, Handle: 0x2004, Type: "Subtitles", LangCode: "eng"},
+			{Index: 5, Handle: 0x2005, Type: "Subtitles", LangCode: "chi", StreamFlags: guiserver.StreamFlagForcedSubtitles | guiserver.StreamFlagDerivedStream},
+			{Index: 6, Handle: 0x2006, Type: "Subtitles", LangCode: "chi"},
+		},
 	}
 
-	info, err := os.Stat(tempDir)
+	draft := Draft{
+		Playlist:   "00801.MPLS",
+		OutputPath: filepath.Join("/remux", "Movie.mkv"),
+		Video:      VideoTrack{Name: "HEVC Main"},
+		Audio: []AudioTrack{
+			{ID: "A2", SourceIndex: 1, Name: "Chinese DTS", Language: "zh-Hans", Default: true, Selected: true},
+			{ID: "A1", SourceIndex: 0, Name: "English Atmos", Language: "eng", Default: false, Selected: true},
+		},
+		Subtitles: []SubtitleTrack{
+			{ID: "S1", SourceIndex: 0, Name: "English PGS", Language: "eng", Selected: false},
+			{ID: "S2", SourceIndex: 1, Name: "Chinese PGS", Language: "chi", Default: true, Forced: true, Selected: true},
+		},
+	}
+
+	spec, err := buildDirectExportSpec(draft, title, 1)
 	if err != nil {
-		t.Fatalf("expected root directory to remain: %v", err)
+		t.Fatalf("buildDirectExportSpec returned error: %v", err)
 	}
-	if !info.IsDir() {
-		t.Fatalf("expected %q to remain a directory", tempDir)
+	if spec.OutputFileName != "Movie.mkv" {
+		t.Fatalf("expected OutputFileName Movie.mkv, got %q", spec.OutputFileName)
 	}
-	entries, err := os.ReadDir(tempDir)
+	if spec.VideoName == nil || *spec.VideoName != "HEVC Main" {
+		t.Fatalf("expected VideoName HEVC Main, got %v", spec.VideoName)
+	}
+	if len(spec.Tracks) != 3 {
+		t.Fatalf("expected 3 selected tracks, got %d", len(spec.Tracks))
+	}
+	// Audio order must preserve draft.Audio slice order (track 3 before track 1).
+	if spec.Tracks[0].Handle != 0x2003 || *spec.Tracks[0].TrackIndex != 3 || !spec.Tracks[0].Default {
+		t.Fatalf("unexpected first track spec: %+v", spec.Tracks[0])
+	}
+	if spec.Tracks[1].Handle != 0x2001 || *spec.Tracks[1].TrackIndex != 1 || spec.Tracks[1].Default {
+		t.Fatalf("unexpected second track spec: %+v", spec.Tracks[1])
+	}
+	// Unselected subtitle SourceIndex=0 skipped; SourceIndex=1 maps to track index 6 (skipping hidden forced track 5).
+	if spec.Tracks[2].Handle != 0x2006 || *spec.Tracks[2].TrackIndex != 6 || !spec.Tracks[2].Default || !spec.Tracks[2].Forced {
+		t.Fatalf("unexpected subtitle track spec: %+v", spec.Tracks[2])
+	}
+
+	// Out-of-range audio sourceIndex must fail cleanly.
+	badAudioDraft := draft
+	badAudioDraft.Audio = []AudioTrack{{SourceIndex: 2, Selected: true}}
+	if _, err := buildDirectExportSpec(badAudioDraft, title, 1); err == nil || !strings.Contains(err.Error(), "audio sourceIndex 2") {
+		t.Fatalf("expected out-of-range audio sourceIndex error, got %v", err)
+	}
+
+	// Out-of-range subtitle sourceIndex must fail cleanly.
+	badSubDraft := draft
+	badSubDraft.Subtitles = []SubtitleTrack{{SourceIndex: -1, Selected: true}}
+	if _, err := buildDirectExportSpec(badSubDraft, title, 1); err == nil || !strings.Contains(err.Error(), "subtitle sourceIndex -1") {
+		t.Fatalf("expected out-of-range subtitle sourceIndex error, got %v", err)
+	}
+}
+
+func TestResolveDirectTargetTitleFallsBackToTitleIDWhenPlaylistEmpty(t *testing.T) {
+	coll := guiserver.TitleCollection{
+		Titles: []guiserver.Title{
+			{Index: 0, Handle: 0x100, SourceFileName: "00001.mpls"},
+			{Index: 4, Handle: 0x200, SourceFileName: "00801.mpls"},
+		},
+	}
+
+	title, idx, err := resolveDirectTargetTitle(coll, Draft{
+		Playlist: "",
+		MakeMKV:  MakeMKVTitleCache{TitleID: 4},
+	})
 	if err != nil {
-		t.Fatalf("ReadDir failed: %v", err)
+		t.Fatalf("resolveDirectTargetTitle returned error: %v", err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("expected temp dir to be empty, got %d entries", len(entries))
-	}
-}
-
-func TestMakeMKVSourceArgumentUsesFilePrefixWithoutShellQuoting(t *testing.T) {
-	arg := makeMKVSourceArg("/bd input/Disc")
-	if arg != "file:/bd input/Disc" {
-		t.Fatalf("expected unquoted MakeMKV source arg, got %q", arg)
+	if title.Handle != 0x200 || idx != 1 {
+		t.Fatalf("unexpected fallback title (%+v, idx=%d)", title, idx)
 	}
 }
 
-func TestMakeMKVSourceArgumentUsesDiscRootForBDMVDirectory(t *testing.T) {
-	arg := makeMKVSourceArg("/bd_input/Disc/BDMV")
-	if arg != "file:/bd_input/Disc" {
-		t.Fatalf("expected BDMV directory to map to disc root, got %q", arg)
-	}
-}
+func TestBuildPropEditSpecMapsChineseAndFallbacks(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	boolPtr := func(b bool) *bool { return &b }
 
-func TestJobRunnerExecuteClearsTempDirContentsButPreservesDirectory(t *testing.T) {
-	outputRoot := t.TempDir()
-	finalPath := filepath.Join(outputRoot, "Disc.mkv")
-	intermediateDir := filepath.Join(outputRoot, "makemkv")
-	staleFile := filepath.Join(intermediateDir, "stale.txt")
-	staleDir := filepath.Join(intermediateDir, "old")
-	staleNestedFile := filepath.Join(staleDir, "orphan.mkv")
-	intermediatePath := filepath.Join(intermediateDir, "title_t00.mkv")
-
-	if err := os.MkdirAll(staleDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll failed: %v", err)
-	}
-	if err := os.WriteFile(staleFile, []byte("stale"), 0o644); err != nil {
-		t.Fatalf("WriteFile failed: %v", err)
-	}
-	if err := os.WriteFile(staleNestedFile, []byte("orphan"), 0o644); err != nil {
-		t.Fatalf("WriteFile failed: %v", err)
-	}
-
-	jobRunner := NewJobRunner(fileWritingRunner{
-		run: func(_ context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-			_ = onOutput
-			if draft.SourcePath != intermediatePath {
-				t.Fatalf("expected second pass to use intermediate mkv %q, got %q", intermediatePath, draft.SourcePath)
-			}
-			if err := os.WriteFile(draft.OutputPath, []byte("muxed"), 0o644); err != nil {
-				t.Fatalf("WriteFile failed: %v", err)
-			}
-			return "", nil
+	spec := buildPropEditSpec(guiserver.ApplyResult{
+		VideoNameFallback: strPtr("HEVC Main"),
+		Tracks: []guiserver.TrackApplyResult{
+			{Selector: "a1", NeedsPropEditChinese: true, LangFallback: strPtr("chi")},
+			{Selector: "a2", NeedsPropEditChinese: false}, // no-op track omitted
+			{Selector: "s1", NeedsPropEditChinese: false, LangFallback: strPtr("jpn"), NameFallback: strPtr("Japanese"), DefaultFallback: boolPtr(true), ForcedFallback: boolPtr(false)},
 		},
 	})
-	jobRunner.tempDir = func() string {
-		return intermediateDir
-	}
-	jobRunner.runMakeMKVInfo = func(_ context.Context, sourcePath string) ([]byte, error) {
-		return []byte(strings.Join([]string{
-			`TINFO:4,16,0,"00801"`,
-			`TINFO:5,16,0,"00001"`,
-		}, "\n")), nil
-	}
-	jobRunner.runMakeMKVMKV = func(_ context.Context, sourcePath string, titleID int, tempDir string, onOutput func(string)) error {
-		if _, err := os.Stat(intermediateDir); err != nil {
-			t.Fatalf("expected temp dir to exist before MakeMKV writes: %v", err)
-		}
-		if _, err := os.Stat(staleFile); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected stale file to be removed, got %v", err)
-		}
-		if _, err := os.Stat(staleDir); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected stale directory to be removed, got %v", err)
-		}
-		if err := os.WriteFile(intermediatePath, []byte("intermediate"), 0o644); err != nil {
-			t.Fatalf("WriteFile failed: %v", err)
-		}
-		return nil
-	}
-	jobRunner.inspectIntermediateTrackJSON = func(_ context.Context, path string) ([]byte, error) {
-		return []byte(`{
-			"tracks":[
-				{"id":0,"type":"video","properties":{"number":1}},
-				{"id":3,"type":"audio","properties":{"number":1}},
-				{"id":7,"type":"subtitles","properties":{"number":1}}
-			]
-		}`), nil
-	}
 
-	req := StartRequest{
-		SourceName:   "Disc",
-		OutputName:   "Disc.mkv",
-		OutputPath:   finalPath,
-		PlaylistName: "00801.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Disc","path":"/bd_input/Disc/BDMV","type":"bdmv"},
-			"bdinfo":{"playlistName":"00801.MPLS"},
-			"draft":{
-				"playlistName":"00801.MPLS",
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-				"audio":[{"id":"A1","name":"English","language":"eng","selected":true,"sourceIndex":0}],
-				"subtitles":[{"id":"S1","name":"English PGS","language":"eng","selected":true,"sourceIndex":0}],
-				"makemkv":{
-					"playlistName":"00801.MPLS",
-					"titleId":4,
-					"audio":[{"id":"A1","sourceIndex":0,"name":"English","language":"eng","selected":true}],
-					"subtitles":[{"id":"S1","sourceIndex":0,"name":"English PGS","language":"eng","selected":true}]
-				}
-			},
-			"outputPath":"` + finalPath + `"
-		}`,
+	if spec.VideoName == nil || *spec.VideoName != "HEVC Main" {
+		t.Fatalf("expected VideoName HEVC Main, got %v", spec.VideoName)
 	}
-
-	_, _, err := jobRunner.Execute(context.Background(), req, nil)
-	if err != nil {
-		t.Fatalf("Execute returned error: %v", err)
+	if len(spec.Tracks) != 2 {
+		t.Fatalf("expected 2 track patches, got %+v", spec.Tracks)
 	}
-	if _, err := os.Stat(intermediateDir); err != nil {
-		t.Fatalf("expected temp dir to remain after Execute: %v", err)
+	if spec.Tracks[0].Selector != "a1" || spec.Tracks[0].Language != "zh-Hans" {
+		t.Fatalf("unexpected first track patch: %+v", spec.Tracks[0])
+	}
+	if spec.Tracks[1].Selector != "s1" || spec.Tracks[1].Language != "jpn" || *spec.Tracks[1].Name != "Japanese" || !*spec.Tracks[1].Default || *spec.Tracks[1].Forced {
+		t.Fatalf("unexpected second track patch: %+v", spec.Tracks[1])
 	}
 }
 
-func TestJobRunnerExecuteRunsMakeMKVTwoStageFlowForBDMVSource(t *testing.T) {
+func TestJobRunnerExecuteDirectCreatesHiddenWorkDirInOutputParentAndCleansUpOnSuccess(t *testing.T) {
 	outputRoot := t.TempDir()
-	finalPath := filepath.Join(outputRoot, "Disc.mkv")
-	intermediateDir := filepath.Join(outputRoot, "makemkv")
-	intermediatePath := filepath.Join(intermediateDir, "title_t00.mkv")
-	calls := make([]string, 0, 4)
-	capturingRunner := fileWritingRunner{
-		run: func(_ context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-			calls = append(calls, "mkvmerge")
-			if draft.SourcePath != intermediatePath {
-				t.Fatalf("expected second pass to use intermediate mkv %q, got %q", intermediatePath, draft.SourcePath)
-			}
-			if len(draft.Audio) != 1 || draft.Audio[0].ID != "A1" {
-				t.Fatalf("expected draft audio id to remain edit-state value, got %+v", draft.Audio)
-			}
-			if len(draft.Subtitles) != 1 || draft.Subtitles[0].ID != "S1" {
-				t.Fatalf("expected draft subtitle id to remain edit-state value, got %+v", draft.Subtitles)
-			}
-			if !slices.Contains(args, "--audio-tracks") || !slices.Contains(args, "3") {
-				t.Fatalf("expected stage-two args to include resolved audio track id 3, got %v", args)
-			}
-			if !slices.Contains(args, "--subtitle-tracks") || !slices.Contains(args, "7") {
-				t.Fatalf("expected stage-two args to include resolved subtitle track id 7, got %v", args)
-			}
-			if !slices.Contains(args, "0:0,0:3,0:7") {
-				t.Fatalf("expected track order to use resolved ids, got %v", args)
-			}
-			if err := os.WriteFile(draft.OutputPath, []byte("muxed"), 0o644); err != nil {
-				t.Fatalf("WriteFile failed: %v", err)
-			}
-			if onOutput != nil {
-				onOutput("second pass")
-			}
-			return "second pass", nil
-		},
-	}
-	jobRunner := NewJobRunner(capturingRunner)
+	finalPath := filepath.Join(outputRoot, "nested", "Disc.mkv")
+
+	var observedWorkDir string
+	jobRunner := NewJobRunner(nil)
 	jobRunner.tempDir = func() string {
-		return intermediateDir
+		t.Fatal("did not expect /remux_tmp tempDir to be consulted for direct BDMV/ISO execution")
+		return "/remux_tmp"
 	}
-	jobRunner.runMakeMKVInfo = func(_ context.Context, sourcePath string) ([]byte, error) {
-		calls = append(calls, "info")
-		if sourcePath != "/bd_input/Disc/BDMV" {
-			t.Fatalf("expected raw MakeMKV info source /bd_input/Disc/BDMV, got %q", sourcePath)
+	jobRunner.runMakeMKVDirect = func(_ context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		observedWorkDir = workDir
+		if filepath.Dir(workDir) != filepath.Dir(finalPath) {
+			t.Fatalf("expected workDir %q inside output parent %q", workDir, filepath.Dir(finalPath))
 		}
-		return []byte(strings.Join([]string{
-			`TINFO:4,16,0,"00801"`,
-			`TINFO:5,16,0,"00001"`,
-		}, "\n")), nil
-	}
-	jobRunner.runMakeMKVMKV = func(_ context.Context, sourcePath string, titleID int, tempDir string, onOutput func(string)) error {
-		calls = append(calls, "makemkv")
-		if sourcePath != "/bd_input/Disc/BDMV" {
-			t.Fatalf("expected raw MakeMKV mkv source /bd_input/Disc/BDMV, got %q", sourcePath)
+		if !strings.HasPrefix(filepath.Base(workDir), ".makemkv-work-") {
+			t.Fatalf("expected hidden workDir prefix .makemkv-work-, got %q", filepath.Base(workDir))
 		}
-		if titleID != 4 {
-			t.Fatalf("expected MakeMKV title id 4, got %d", titleID)
-		}
-		if tempDir != intermediateDir {
-			t.Fatalf("expected MakeMKV temp dir %q, got %q", intermediateDir, tempDir)
-		}
-		if err := os.MkdirAll(tempDir, 0o755); err != nil {
-			t.Fatalf("MkdirAll failed: %v", err)
-		}
-		if err := os.WriteFile(intermediatePath, []byte("intermediate"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(workDir, filepath.Base(draft.OutputPath)), []byte("direct-mkv"), 0o644); err != nil {
 			t.Fatalf("WriteFile failed: %v", err)
 		}
-		if onOutput != nil {
-			onOutput("makemkv")
-		}
-		return nil
+		return guiserver.ApplyResult{}, nil
 	}
-	jobRunner.inspectIntermediateTrackJSON = func(_ context.Context, path string) ([]byte, error) {
-		calls = append(calls, "identify")
-		if path != intermediatePath {
-			t.Fatalf("expected identify path %q, got %q", intermediatePath, path)
-		}
-		return []byte(`{
-			"tracks":[
-				{"id":0,"type":"video","properties":{"number":1}},
-				{"id":3,"type":"audio","properties":{"number":1}},
-				{"id":7,"type":"subtitles","properties":{"number":1}}
-			]
-		}`), nil
-	}
-
-	req := StartRequest{
-		SourceName:   "Disc",
-		OutputName:   "Disc.mkv",
-		OutputPath:   finalPath,
-		PlaylistName: "00801.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Disc","path":"/bd_input/Disc/BDMV","type":"bdmv"},
-			"bdinfo":{"playlistName":"00801.MPLS"},
-			"draft":{
-				"playlistName":"00801.MPLS",
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-				"audio":[{"id":"A1","name":"English","language":"eng","selected":true,"sourceIndex":0}],
-				"subtitles":[{"id":"S1","name":"English PGS","language":"eng","selected":true,"sourceIndex":0}],
-				"makemkv":{
-					"playlistName":"00801.MPLS",
-					"titleId":4,
-					"audio":[{"id":"A1","sourceIndex":0,"name":"English","language":"eng","selected":true}],
-					"subtitles":[{"id":"S1","sourceIndex":0,"name":"English PGS","language":"eng","selected":true}]
-				}
-			},
-			"outputPath":"` + finalPath + `"
-		}`,
-	}
-
-	_, _, err := jobRunner.Execute(context.Background(), req, nil)
-	if err != nil {
-		t.Fatalf("Execute returned error: %v", err)
-	}
-	if strings.Join(calls, ",") != "info,makemkv,identify,mkvmerge" {
-		t.Fatalf("expected call order info,makemkv,identify,mkvmerge, got %v", calls)
-	}
-	if _, err := os.Stat(finalPath); err != nil {
-		t.Fatalf("expected final output to exist: %v", err)
-	}
-}
-
-func TestJobRunnerExecuteLogsIntermediateMKVDiagnosticsAndCleanupOnMissingFile(t *testing.T) {
-	outputRoot := t.TempDir()
-	finalPath := filepath.Join(outputRoot, "Disc.mkv")
-	intermediateDir := filepath.Join(outputRoot, "makemkv")
-	strayFile := filepath.Join(intermediateDir, "makemkv.log")
-
-	jobRunner := NewJobRunner(fileWritingRunner{
-		run: func(_ context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-			t.Fatalf("expected second-pass mkvmerge not to run, got draft=%+v args=%v", draft, args)
-			return "", nil
-		},
-	})
-	jobRunner.tempDir = func() string {
-		return intermediateDir
-	}
-	jobRunner.runMakeMKVInfo = func(_ context.Context, sourcePath string) ([]byte, error) {
-		return []byte(`TINFO:4,16,0,"00801"`), nil
-	}
-	jobRunner.runMakeMKVMKV = func(_ context.Context, sourcePath string, titleID int, tempDir string, onOutput func(string)) error {
-		if err := os.MkdirAll(tempDir, 0o755); err != nil {
-			t.Fatalf("MkdirAll failed: %v", err)
-		}
-		if err := os.WriteFile(strayFile, []byte("no mkv"), 0o644); err != nil {
-			t.Fatalf("WriteFile failed: %v", err)
-		}
-		if onOutput != nil {
-			onOutput("Current action: Saving to MKV file")
-			onOutput("Total progress - 100%")
-		}
+	jobRunner.runPropEdit = func(context.Context, string, PropEditSpec, func(string)) error {
 		return nil
 	}
 
@@ -897,293 +1279,597 @@ func TestJobRunnerExecuteLogsIntermediateMKVDiagnosticsAndCleanupOnMissingFile(t
 		OutputName:   "Disc.mkv",
 		OutputPath:   finalPath,
 		PlaylistName: "00801.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Disc","path":"/bd_input/Disc/BDMV","type":"bdmv"},
-			"bdinfo":{"playlistName":"00801.MPLS"},
-			"draft":{
-				"playlistName":"00801.MPLS",
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-				"audio":[{"id":"A1","name":"English","language":"eng","selected":true,"sourceIndex":0}],
-				"subtitles":[{"id":"S1","name":"English PGS","language":"eng","selected":true,"sourceIndex":0}],
-				"makemkv":{
-					"playlistName":"00801.MPLS",
-					"titleId":4,
-					"audio":[{"id":"A1","sourceIndex":0,"name":"English","language":"eng","selected":true}],
-					"subtitles":[{"id":"S1","sourceIndex":0,"name":"English PGS","language":"eng","selected":true}]
-				}
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Disc", "path": "/bd_input/Disc/BDMV", "type": "bdmv"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"playlistName": "00801.MPLS",
+				"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+				"audio":        []any{},
+				"subtitles":    []any{},
+				"makemkv":      map[string]any{"playlistName": "00801.MPLS", "titleId": 4, "audio": []any{}, "subtitles": []any{}},
 			},
-			"outputPath":"` + finalPath + `"
-		}`,
+			"outputPath": finalPath,
+		}),
 	}
 
-	var taskLog bytes.Buffer
+	var logs bytes.Buffer
 	_, _, err := jobRunner.Execute(context.Background(), req, func(chunk string) {
-		taskLog.WriteString(chunk)
-		taskLog.WriteString("\n")
-	})
-	if err == nil || !strings.Contains(err.Error(), "intermediate mkv not found") {
-		t.Fatalf("expected intermediate mkv not found error, got %v", err)
-	}
-
-	logs := taskLog.String()
-	if !strings.Contains(logs, "makemkv stage completed") {
-		t.Fatalf("expected logs to include makemkv completion diagnostics, got %q", logs)
-	}
-	if !strings.Contains(logs, "makemkv.log") {
-		t.Fatalf("expected logs to include temp dir contents, got %q", logs)
-	}
-	if !strings.Contains(logs, "cleanup intermediate artifacts after error") {
-		t.Fatalf("expected logs to include cleanup on error, got %q", logs)
-	}
-	if !strings.Contains(logs, intermediateDir) {
-		t.Fatalf("expected logs to include working dir path, got %q", logs)
-	}
-}
-
-func TestJobRunnerExecuteLogsIntermediateCleanupAfterSuccessForTwoStageRemux(t *testing.T) {
-	outputRoot := t.TempDir()
-	finalPath := filepath.Join(outputRoot, "Disc.mkv")
-	intermediateDir := filepath.Join(outputRoot, "makemkv")
-	intermediatePath := filepath.Join(intermediateDir, "title_t00.mkv")
-
-	jobRunner := NewJobRunner(fileWritingRunner{
-		run: func(_ context.Context, draft Draft, args []string, onOutput func(string)) (string, error) {
-			_ = args
-			if err := os.WriteFile(draft.OutputPath, []byte("muxed"), 0o644); err != nil {
-				t.Fatalf("WriteFile failed: %v", err)
-			}
-			return "", nil
-		},
-	})
-	jobRunner.tempDir = func() string {
-		return intermediateDir
-	}
-	jobRunner.runMakeMKVInfo = func(_ context.Context, sourcePath string) ([]byte, error) {
-		return []byte(`TINFO:4,16,0,"00801"`), nil
-	}
-	jobRunner.runMakeMKVMKV = func(_ context.Context, sourcePath string, titleID int, tempDir string, onOutput func(string)) error {
-		if err := os.MkdirAll(tempDir, 0o755); err != nil {
-			t.Fatalf("MkdirAll failed: %v", err)
-		}
-		if err := os.WriteFile(intermediatePath, []byte("intermediate"), 0o644); err != nil {
-			t.Fatalf("WriteFile failed: %v", err)
-		}
-		return nil
-	}
-	jobRunner.inspectIntermediateTrackJSON = func(_ context.Context, path string) ([]byte, error) {
-		return []byte(`{
-			"tracks":[
-				{"id":0,"type":"video","properties":{"number":1}},
-				{"id":3,"type":"audio","properties":{"number":1}},
-				{"id":7,"type":"subtitles","properties":{"number":1}}
-			]
-		}`), nil
-	}
-
-	req := StartRequest{
-		SourceName:   "Disc",
-		OutputName:   "Disc.mkv",
-		OutputPath:   finalPath,
-		PlaylistName: "00801.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Disc","path":"/bd_input/Disc/BDMV","type":"bdmv"},
-			"bdinfo":{"playlistName":"00801.MPLS"},
-			"draft":{
-				"playlistName":"00801.MPLS",
-				"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
-				"audio":[{"id":"A1","name":"English","language":"eng","selected":true,"sourceIndex":0}],
-				"subtitles":[{"id":"S1","name":"English PGS","language":"eng","selected":true,"sourceIndex":0}],
-				"makemkv":{
-					"playlistName":"00801.MPLS",
-					"titleId":4,
-					"audio":[{"id":"A1","sourceIndex":0,"name":"English","language":"eng","selected":true}],
-					"subtitles":[{"id":"S1","sourceIndex":0,"name":"English PGS","language":"eng","selected":true}]
-				}
-			},
-			"outputPath":"` + finalPath + `"
-		}`,
-	}
-
-	var taskLog bytes.Buffer
-	_, _, err := jobRunner.Execute(context.Background(), req, func(chunk string) {
-		taskLog.WriteString(chunk)
-		taskLog.WriteString("\n")
+		logs.WriteString(chunk)
 	})
 	if err != nil {
 		t.Fatalf("Execute returned error: %v", err)
 	}
-
-	logs := taskLog.String()
-	if !strings.Contains(logs, "cleanup intermediate artifacts after success") {
-		t.Fatalf("expected logs to include cleanup after success, got %q", logs)
+	data, err := os.ReadFile(finalPath)
+	if err != nil || string(data) != "direct-mkv" {
+		t.Fatalf("expected finalized mkv content, got (%q, %v)", string(data), err)
 	}
-	if strings.Contains(logs, "cleanup intermediate artifacts after error") {
-		t.Fatalf("did not expect cleanup after error on success path, got %q", logs)
+	if _, err := os.Stat(observedWorkDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected workDir %q to be removed after success, got %v", observedWorkDir, err)
+	}
+	if !strings.Contains(logs.String(), "cleanup intermediate artifacts after success") {
+		t.Fatalf("expected cleanup after success diagnostic, got %q", logs.String())
 	}
 }
 
-func TestDefaultRunMakeMKVCommandsUseAbsoluteBinaryPath(t *testing.T) {
-	jobRunner := NewJobRunner(&stubRunner{})
+func TestJobRunnerExecuteDirectCleansWorkDirOnAllFailureModes(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		writeMKV     bool
+		directErr    error
+		propEditErr  error
+		renameErr    error
+		wantErrMatch string
+	}{
+		{name: "guiserver error", directErr: errors.New("guiserver exploded"), wantErrMatch: "guiserver exploded"},
+		{name: "missing intermediate mkv", writeMKV: false, wantErrMatch: "intermediate mkv not found"},
+		{name: "propedit error", writeMKV: true, propEditErr: errors.New("propedit exploded"), wantErrMatch: "propedit exploded"},
+		{name: "rename error", writeMKV: true, renameErr: errors.New("rename exploded"), wantErrMatch: "rename exploded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outputRoot := t.TempDir()
+			finalPath := filepath.Join(outputRoot, "Disc.mkv")
+			var observedWorkDir string
+
+			jobRunner := NewJobRunner(nil)
+			jobRunner.runMakeMKVDirect = func(_ context.Context, _ Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+				observedWorkDir = workDir
+				if tc.writeMKV {
+					if err := os.WriteFile(filepath.Join(workDir, "Disc.mkv"), []byte("partial"), 0o644); err != nil {
+						t.Fatalf("WriteFile failed: %v", err)
+					}
+				} else {
+					_ = os.WriteFile(filepath.Join(workDir, "makemkv.log"), []byte("no mkv"), 0o644)
+				}
+				return guiserver.ApplyResult{}, tc.directErr
+			}
+			jobRunner.runPropEdit = func(context.Context, string, PropEditSpec, func(string)) error {
+				return tc.propEditErr
+			}
+			if tc.renameErr != nil {
+				jobRunner.renameOutput = func(_, _ string) error {
+					return tc.renameErr
+				}
+			}
+
+			req := StartRequest{
+				SourceName:   "Disc",
+				OutputName:   "Disc.mkv",
+				OutputPath:   finalPath,
+				PlaylistName: "00801.MPLS",
+				PayloadJSON: marshalPayload(t, map[string]any{
+					"source": map[string]any{"name": "Disc", "path": "/bd_input/Disc.iso", "type": "iso"},
+					"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+					"draft": map[string]any{
+						"playlistName": "00801.MPLS",
+						"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+						"audio":        []any{},
+						"subtitles":    []any{},
+						"makemkv":      map[string]any{"playlistName": "00801.MPLS", "titleId": 4, "audio": []any{}, "subtitles": []any{}},
+					},
+					"outputPath": finalPath,
+				}),
+			}
+
+			var logs bytes.Buffer
+			_, _, err := jobRunner.Execute(context.Background(), req, func(chunk string) {
+				logs.WriteString(chunk)
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErrMatch) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErrMatch, err)
+			}
+			if _, statErr := os.Stat(observedWorkDir); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("expected workDir %q to be removed on failure, got %v", observedWorkDir, statErr)
+			}
+			if _, statErr := os.Stat(finalPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("expected finalPath %q not to exist, got %v", finalPath, statErr)
+			}
+			if !strings.Contains(logs.String(), "cleanup intermediate artifacts after error") {
+				t.Fatalf("expected error cleanup diagnostic, got %q", logs.String())
+			}
+		})
+	}
+}
+
+func TestJobRunnerExecuteSubprocessGuiserverAndPropEditBDMVSuccess(t *testing.T) {
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable failed: %v", err)
+	}
+
 	root := t.TempDir()
-	stubBinary := filepath.Join(root, "makemkvcon")
-	logPath := filepath.Join(root, "invocations.log")
-	script := strings.Join([]string{
-		"#!/bin/sh",
-		"printf '%s\n' \"$0 $*\" >> \"" + logPath + "\"",
-		"if [ \"$1\" = \"info\" ]; then",
-		"  printf 'TINFO:4,16,0,\"00801\"\\n'",
-		"  exit 0",
-		"fi",
-		"if [ \"$3\" = \"mkv\" ]; then",
-		"  outdir=$6",
-		"  mkdir -p \"$outdir\"",
-		"  : > \"$outdir/title_t00.mkv\"",
-		"  exit 0",
-		"fi",
-		"exit 99",
-	}, "\n")
-	if err := os.WriteFile(stubBinary, []byte(script), 0o755); err != nil {
-		t.Fatalf("WriteFile failed: %v", err)
+	bdmvDir := filepath.Join(root, "input", "MovieDisc", "BDMV")
+	entryPath := filepath.Join(bdmvDir, "INDEX.BDM")
+	if err := os.MkdirAll(filepath.Join(bdmvDir, "PLAYLIST"), 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
 	}
+	if err := os.WriteFile(entryPath, []byte("bdmv"), 0o644); err != nil {
+		t.Fatalf("WriteFile entry failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bdmvDir, "PLAYLIST", "00801.mpls"), []byte("mpls"), 0o644); err != nil {
+		t.Fatalf("WriteFile mpls failed: %v", err)
+	}
+
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll binDir failed: %v", err)
+	}
+	propEditBinName := defaultMKVPropEditBinary
+	if runtime.GOOS == "windows" {
+		propEditBinName += ".exe"
+	}
+	copyTestBinary(t, exePath, filepath.Join(binDir, propEditBinName))
+
+	traceFile := filepath.Join(root, "guiserver-trace.json")
+	propEditArgsFile := filepath.Join(root, "propedit-args.json")
+	outputDir := filepath.Join(root, "output")
+	finalPath := filepath.Join(outputDir, "Movie.mkv")
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GO_WANT_JOBRUNNER_GUISERVER_HELPER", "1")
+	t.Setenv("JOBRUNNER_GUISERVER_EXPECT_HOME", "/config")
+	t.Setenv("JOBRUNNER_GUISERVER_TRACE_FILE", traceFile)
+	t.Setenv("JOBRUNNER_GUISERVER_WRITABLE_VIDEO_NAME", "0")
+	t.Setenv("GO_WANT_PROPEDIT_HELPER", "1")
+	t.Setenv("PROPEDIT_HELPER_MODE", "success")
+	t.Setenv("PROPEDIT_HELPER_ARGS_FILE", propEditArgsFile)
+
 	originalPath := makemkvconBinaryPath
-	makemkvconBinaryPath = stubBinary
+	makemkvconBinaryPath = exePath
 	defer func() {
 		makemkvconBinaryPath = originalPath
 	}()
-	expireDate := time.Date(2026, 4, 11, 0, 0, 0, 0, time.UTC)
-	jobRunner.makeMKVDateOverride = makemkv.NewCommandDateOverride(&expireDate)
-	jobRunner.makeMKVDateOverride = jobRunner.makeMKVDateOverride.WithNow(func() time.Time {
-		return time.Date(2026, 4, 12, 10, 20, 30, 0, time.UTC)
-	})
-	jobRunner.makeMKVDateOverride = jobRunner.makeMKVDateOverride.WithSince(func(time.Time) time.Duration { return 1 * time.Second })
-	jobRunner.makeMKVDateOverride = jobRunner.makeMKVDateOverride.WithAfter(func(time.Duration) <-chan time.Time { return make(chan time.Time) })
-	var dateChanges []time.Time
-	jobRunner.makeMKVDateOverride = jobRunner.makeMKVDateOverride.WithSetSystemDate(func(_ context.Context, target time.Time) error {
-		dateChanges = append(dateChanges, target)
-		return nil
-	})
 
-	infoOutput, err := jobRunner.defaultRunMakeMKVInfo(context.Background(), "/bd_input/Disc/BDMV")
+	expireDate := time.Date(2026, 4, 11, 0, 0, 0, 0, time.UTC)
+	var dateMu sync.Mutex
+	var dateChanges []time.Time
+
+	jobRunner := NewJobRunner(nil)
+	jobRunner.makeMKVDateOverride = makemkv.NewCommandDateOverride(&expireDate).
+		WithNow(func() time.Time { return time.Date(2026, 4, 12, 10, 20, 30, 0, time.UTC) }).
+		WithSince(func(time.Time) time.Duration { return time.Second }).
+		WithAfter(func(time.Duration) <-chan time.Time { return make(chan time.Time) }).
+		WithSetSystemDate(func(_ context.Context, target time.Time) error {
+			dateMu.Lock()
+			dateChanges = append(dateChanges, target)
+			dateMu.Unlock()
+			return nil
+		})
+
+	var progressMu sync.Mutex
+	var progressEvents []int
+	jobRunner.onProgress = func(p int) {
+		progressMu.Lock()
+		progressEvents = append(progressEvents, p)
+		progressMu.Unlock()
+	}
+
+	req := StartRequest{
+		SourceName:   "MovieDisc",
+		OutputName:   "Movie.mkv",
+		OutputPath:   finalPath,
+		PlaylistName: "00801.MPLS",
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "MovieDisc", "path": bdmvDir, "type": "bdmv"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"playlistName": "00801.MPLS",
+				"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+				"audio": []any{
+					map[string]any{"id": "A2", "sourceIndex": 1, "name": "国语配音", "language": "zh-Hans", "default": true, "selected": true},
+					map[string]any{"id": "A1", "sourceIndex": 0, "name": "English Atmos", "language": "eng", "default": false, "selected": true},
+				},
+				"subtitles": []any{
+					map[string]any{"id": "S1", "sourceIndex": 0, "name": "English PGS", "language": "eng", "selected": false},
+					map[string]any{"id": "S2", "sourceIndex": 1, "name": "简体中文", "language": "chi", "default": true, "forced": true, "selected": true},
+				},
+				"makemkv": map[string]any{"playlistName": "00801.MPLS", "titleId": 1, "audio": []any{}, "subtitles": []any{}},
+			},
+			"outputPath": finalPath,
+		}),
+	}
+
+	var logs bytes.Buffer
+	_, streamed, err := jobRunner.Execute(context.Background(), req, func(chunk string) {
+		logs.WriteString(chunk)
+	})
 	if err != nil {
-		t.Fatalf("defaultRunMakeMKVInfo returned error: %v", err)
+		t.Fatalf("Execute returned error: %v\nlogs:\n%s", err, logs.String())
 	}
-	if titleID, lookupErr := LookupMakeMKVTitleIDByPlaylist(infoOutput, "00801.MPLS"); lookupErr != nil || titleID != 4 {
-		t.Fatalf("expected robot info for playlist lookup, got titleID=%d err=%v output=%q", titleID, lookupErr, string(infoOutput))
+	if !streamed {
+		t.Fatal("expected streamed=true when onOutput callback is provided")
 	}
-	if err := jobRunner.defaultRunMakeMKVMKV(context.Background(), "/bd_input/Disc/BDMV", 4, t.TempDir(), nil); err != nil {
-		t.Fatalf("defaultRunMakeMKVMKV returned error: %v", err)
+
+	// Verify final MKV exists and hidden work dir was cleaned up.
+	gotData, err := os.ReadFile(finalPath)
+	if err != nil || string(gotData) != "guiserver-mkv-data" {
+		t.Fatalf("expected final MKV content, got (%q, %v)", string(gotData), err)
 	}
-	contents, err := os.ReadFile(logPath)
+	outputEntries, err := os.ReadDir(outputDir)
 	if err != nil {
-		t.Fatalf("ReadFile failed: %v", err)
+		t.Fatalf("ReadDir(outputDir) failed: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(contents)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 invocations, got %d: %q", len(lines), string(contents))
+	if len(outputEntries) != 1 || outputEntries[0].Name() != "Movie.mkv" {
+		t.Fatalf("expected only Movie.mkv in outputDir (hidden workDir cleaned up), got %v", describeDirEntries(outputDir))
 	}
-	for _, line := range lines {
-		if !strings.HasPrefix(line, stubBinary+" ") {
-			t.Fatalf("expected absolute binary path %q in invocation, got %q", stubBinary, line)
+
+	// Verify DateOverride rolled back before guiserver startup and restored on Close.
+	dateMu.Lock()
+	if len(dateChanges) != 2 {
+		t.Fatalf("expected 2 date changes (rollback + restore), got %d", len(dateChanges))
+	}
+	dateMu.Unlock()
+
+	// Verify progress only recorded saving-phase updates (25, 50, 100), ignoring OpenFile's 100%.
+	progressMu.Lock()
+	gotProgress := slices.Clone(progressEvents)
+	progressMu.Unlock()
+	if !slices.Equal(gotProgress, []int{25, 50, 100}) {
+		t.Fatalf("expected saving progress [25 50 100], got %v", gotProgress)
+	}
+
+	// Verify logs contain both guiserver OnLog and mkvpropedit output.
+	logText := logs.String()
+	if !strings.Contains(logText, "Saving 1 titles into directory") || !strings.Contains(logText, "The changes are written to the file.") {
+		t.Fatalf("expected guiserver and mkvpropedit output in logs, got %q", logText)
+	}
+
+	// Verify guiserver RPC trace.
+	rawTrace, err := os.ReadFile(traceFile)
+	if err != nil {
+		t.Fatalf("ReadFile(traceFile) failed: %v", err)
+	}
+	var trace guiserverTrace
+	if err := json.Unmarshal(rawTrace, &trace); err != nil {
+		t.Fatalf("Unmarshal trace failed: %v", err)
+	}
+	if trace.ExpertMode != 1 || trace.SelectedProfile != "MKV Maker Direct" || !trace.SignalExitSeen {
+		t.Fatalf("unexpected guiserver session trace: %+v", trace)
+	}
+	if trace.OpenFilePath != entryPath || trace.OpenFileFlags != 0 {
+		t.Fatalf("expected raw OpenFilePath %q (flags=0), got (%q, %d)", entryPath, trace.OpenFilePath, trace.OpenFileFlags)
+	}
+	if !strings.HasPrefix(filepath.Base(trace.OutputFolder), ".makemkv-work-") || filepath.Dir(trace.OutputFolder) != outputDir {
+		t.Fatalf("unexpected OutputFolder %q", trace.OutputFolder)
+	}
+
+	// Verify strict RPC ordering: SetUiItemState -> OrderWeight/Name/LangCode -> AttrMkvFlags -> OutputFileName,
+	// and verify cleared MkvFlags uses Mode=0 (SetUiInfoModeEmpty) and hidden/unselected tracks are disabled.
+	sawMetadataWrite := false
+	sawMkvFlagsWrite := false
+	sawClearedEngFlags := false
+	sawDisabledCore := false
+	sawDisabledForced := false
+	sawDisabledUnselectedSub := false
+	for _, call := range trace.Calls {
+		switch call.Cmd {
+		case guiserver.CmdCallSetUiItemState:
+			if sawMetadataWrite || sawMkvFlagsWrite {
+				t.Fatalf("SetUiItemState called after SetUiItemInfo in trace: %+v", trace.Calls)
+			}
+			if call.Handle == 0x2002 && call.State == guiserver.UiItemStateSynced {
+				sawDisabledCore = true
+			}
+			if call.Handle == 0x2005 && call.State == guiserver.UiItemStateSynced {
+				sawDisabledForced = true
+			}
+			if call.Handle == 0x2004 && call.State == guiserver.UiItemStateSynced {
+				sawDisabledUnselectedSub = true
+			}
+		case guiserver.CmdCallSetUiItemInfo:
+			if call.Attr == guiserver.AttrMkvFlags {
+				sawMkvFlagsWrite = true
+				if call.Handle == 0x2001 && call.Mode == guiserver.SetUiInfoModeEmpty && call.Data == "" {
+					sawClearedEngFlags = true
+				}
+			} else if call.Attr == guiserver.AttrOrderWeight || call.Attr == guiserver.AttrName || call.Attr == guiserver.AttrLangCode {
+				if sawMkvFlagsWrite {
+					t.Fatalf("metadata write attr=%d happened after AttrMkvFlags in trace: %+v", call.Attr, trace.Calls)
+				}
+				sawMetadataWrite = true
+			}
 		}
 	}
-	if !strings.Contains(lines[0], " info file:/bd_input/Disc --robot") {
-		t.Fatalf("expected info invocation, got %q", lines[0])
+	if !sawDisabledCore || !sawDisabledForced || !sawDisabledUnselectedSub || !sawClearedEngFlags {
+		t.Fatalf("missing expected track state/flag checks: core=%t forced=%t unselectedSub=%t clearedEngFlags=%t",
+			sawDisabledCore, sawDisabledForced, sawDisabledUnselectedSub, sawClearedEngFlags)
 	}
-	if !strings.Contains(lines[1], " --messages=-null --progress=-stdout mkv file:/bd_input/Disc "+strconv.Itoa(4)+" ") {
-		t.Fatalf("expected mkv invocation, got %q", lines[1])
+
+	// Verify mkvpropedit args received zh-Hans for a1 & s1 plus VideoName fallback.
+	rawPropArgs, err := os.ReadFile(propEditArgsFile)
+	if err != nil {
+		t.Fatalf("ReadFile(propEditArgsFile) failed: %v", err)
 	}
-	if len(dateChanges) != 4 {
-		t.Fatalf("expected rollback and restore for both info and mkv commands, got %d date changes", len(dateChanges))
+	var propArgs []string
+	if err := json.Unmarshal(rawPropArgs, &propArgs); err != nil {
+		t.Fatalf("Unmarshal propArgs failed: %v", err)
+	}
+	wantPropArgs := []string{
+		filepath.Join(trace.OutputFolder, "Movie.mkv"),
+		"--edit", "track:v1", "--set", "name=Main Video",
+		"--edit", "track:a1", "--set", "language=zh-Hans",
+		"--edit", "track:s1", "--set", "language=zh-Hans",
+	}
+	if !slices.Equal(propArgs, wantPropArgs) {
+		t.Fatalf("mkvpropedit args = %#v, want %#v", propArgs, wantPropArgs)
 	}
 }
 
-func TestBuildExecutionDraftRequiresMakeMKVCacheForBDMVSource(t *testing.T) {
-	runner := NewJobRunner(&stubRunner{})
-	req := StartRequest{
-		SourceName:   "Disc",
-		OutputName:   "Disc.mkv",
-		OutputPath:   "/remux/Disc.mkv",
-		PlaylistName: "00801.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Disc","path":"/bd_input/Disc","type":"bdmv"},
-			"bdinfo":{"playlistName":"00801.MPLS"},
-			"draft":{
-				"title":"Disc",
-				"playlistName":"00801.MPLS",
-				"audio":[{"id":"A1","sourceIndex":0,"name":"English","language":"eng","selected":true}],
-				"subtitles":[{"id":"S1","sourceIndex":1,"name":"English","language":"eng","selected":true}]
-			},
-			"outputPath":"/remux/Disc.mkv"
-		}`,
+func TestJobRunnerExecuteSubprocessGuiserverSkipsPropEditWhenNoChineseOrFallbacks(t *testing.T) {
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable failed: %v", err)
 	}
 
-	_, err := runner.BuildExecutionDraft(req)
-	if err == nil || !strings.Contains(err.Error(), "makemkv cache") {
-		t.Fatalf("expected missing makemkv cache error, got %v", err)
+	root := t.TempDir()
+	isoPath := filepath.Join(root, "Movie.iso")
+	if err := os.WriteFile(isoPath, []byte("iso"), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	propEditBinName := defaultMKVPropEditBinary
+	if runtime.GOOS == "windows" {
+		propEditBinName += ".exe"
+	}
+	copyTestBinary(t, exePath, filepath.Join(binDir, propEditBinName))
+
+	propEditArgsFile := filepath.Join(root, "propedit-should-not-exist.json")
+	finalPath := filepath.Join(root, "output", "Movie.mkv")
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GO_WANT_JOBRUNNER_GUISERVER_HELPER", "1")
+	t.Setenv("JOBRUNNER_GUISERVER_WRITABLE_VIDEO_NAME", "1")
+	t.Setenv("GO_WANT_PROPEDIT_HELPER", "1")
+	t.Setenv("PROPEDIT_HELPER_ARGS_FILE", propEditArgsFile)
+
+	originalPath := makemkvconBinaryPath
+	makemkvconBinaryPath = exePath
+	defer func() {
+		makemkvconBinaryPath = originalPath
+	}()
+
+	jobRunner := NewJobRunner(nil)
+	req := StartRequest{
+		SourceName:   "Movie",
+		OutputName:   "Movie.mkv",
+		OutputPath:   finalPath,
+		PlaylistName: "00801.MPLS",
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Movie", "path": isoPath, "type": "iso"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"playlistName": "00801.MPLS",
+				"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+				"audio": []any{
+					map[string]any{"id": "A1", "sourceIndex": 0, "name": "English Atmos", "language": "eng", "default": true, "selected": true},
+				},
+				"subtitles": []any{
+					map[string]any{"id": "S1", "sourceIndex": 0, "name": "English PGS", "language": "eng", "selected": true},
+				},
+				"makemkv": map[string]any{"playlistName": "00801.MPLS", "titleId": 1, "audio": []any{}, "subtitles": []any{}},
+			},
+			"outputPath": finalPath,
+		}),
+	}
+
+	if _, _, err := jobRunner.Execute(context.Background(), req, nil); err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	if _, err := os.Stat(propEditArgsFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected mkvpropedit not to be invoked when no patches needed, stat err=%v", err)
+	}
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("expected finalPath to exist, got %v", err)
 	}
 }
 
-func TestBuildExecutionDraftRejectsMismatchedMakeMKVPlaylist(t *testing.T) {
-	runner := NewJobRunner(&stubRunner{})
-	req := StartRequest{
-		SourceName:   "Disc",
-		OutputName:   "Disc.mkv",
-		OutputPath:   "/remux/Disc.mkv",
-		PlaylistName: "00801.MPLS",
-		PayloadJSON: `{
-			"source":{"name":"Disc","path":"/bd_input/Disc","type":"bdmv"},
-			"bdinfo":{"playlistName":"00801.MPLS"},
-			"draft":{
-				"title":"Disc",
-				"playlistName":"00801.MPLS",
-				"audio":[{"id":"A1","sourceIndex":0,"name":"English","language":"eng","selected":true}],
-				"makemkv":{
-					"playlistName":"00001.MPLS",
-					"titleId":3,
-					"audio":[{"id":"A1","sourceIndex":0,"name":"English","language":"eng","selected":true}]
-				}
-			},
-			"outputPath":"/remux/Disc.mkv"
-		}`,
+func TestJobRunnerExecuteSubprocessGuiserverProfileFallbackAndWarning(t *testing.T) {
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable failed: %v", err)
 	}
 
-	_, err := runner.BuildExecutionDraft(req)
-	if err == nil || !strings.Contains(err.Error(), "makemkv cache playlist") {
-		t.Fatalf("expected mismatched playlist error, got %v", err)
+	for _, tc := range []struct {
+		name            string
+		profiles        string
+		wantSelected    string
+		wantWarningText string
+	}{
+		{
+			name:         "falls back to Keep All But No Core",
+			profiles:     "Default,Keep All But No Core",
+			wantSelected: "Keep All But No Core",
+		},
+		{
+			name:            "warns and continues when neither profile exists",
+			profiles:        "Default",
+			wantSelected:    "",
+			wantWarningText: "warning: could not select MakeMKV profile",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			isoPath := filepath.Join(root, "Movie.iso")
+			if err := os.WriteFile(isoPath, []byte("iso"), 0o644); err != nil {
+				t.Fatalf("WriteFile failed: %v", err)
+			}
+			traceFile := filepath.Join(root, "trace.json")
+			finalPath := filepath.Join(root, "out", "Movie.mkv")
+
+			t.Setenv("GO_WANT_JOBRUNNER_GUISERVER_HELPER", "1")
+			t.Setenv("JOBRUNNER_GUISERVER_PROFILES", tc.profiles)
+			t.Setenv("JOBRUNNER_GUISERVER_TRACE_FILE", traceFile)
+
+			originalPath := makemkvconBinaryPath
+			makemkvconBinaryPath = exePath
+			defer func() {
+				makemkvconBinaryPath = originalPath
+			}()
+
+			jobRunner := NewJobRunner(nil)
+			req := StartRequest{
+				SourceName:   "Movie",
+				OutputName:   "Movie.mkv",
+				OutputPath:   finalPath,
+				PlaylistName: "00801.MPLS",
+				PayloadJSON: marshalPayload(t, map[string]any{
+					"source": map[string]any{"name": "Movie", "path": isoPath, "type": "iso"},
+					"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+					"draft": map[string]any{
+						"playlistName": "00801.MPLS",
+						"video":        map[string]any{"name": "", "codec": "HEVC", "resolution": "2160p"},
+						"audio":        []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English", "language": "eng", "selected": true}},
+						"subtitles":    []any{},
+						"makemkv":      map[string]any{"playlistName": "00801.MPLS", "titleId": 1, "audio": []any{}, "subtitles": []any{}},
+					},
+					"outputPath": finalPath,
+				}),
+			}
+
+			var logs bytes.Buffer
+			if _, _, err := jobRunner.Execute(context.Background(), req, func(chunk string) {
+				logs.WriteString(chunk)
+			}); err != nil {
+				t.Fatalf("Execute returned error: %v", err)
+			}
+
+			rawTrace, err := os.ReadFile(traceFile)
+			if err != nil {
+				t.Fatalf("ReadFile(traceFile) failed: %v", err)
+			}
+			var trace guiserverTrace
+			if err := json.Unmarshal(rawTrace, &trace); err != nil {
+				t.Fatalf("Unmarshal trace failed: %v", err)
+			}
+			if trace.SelectedProfile != tc.wantSelected {
+				t.Fatalf("SelectedProfile = %q, want %q", trace.SelectedProfile, tc.wantSelected)
+			}
+			if tc.wantWarningText != "" && !strings.Contains(logs.String(), tc.wantWarningText) {
+				t.Fatalf("expected warning %q in logs, got %q", tc.wantWarningText, logs.String())
+			}
+		})
+	}
+}
+
+func TestJobRunnerExecuteSubprocessGuiserverISOCleansUpOnPropEditFailure(t *testing.T) {
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable failed: %v", err)
+	}
+
+	root := t.TempDir()
+	isoPath := filepath.Join(root, "Movie.iso")
+	if err := os.WriteFile(isoPath, []byte("iso"), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	propEditBinName := defaultMKVPropEditBinary
+	if runtime.GOOS == "windows" {
+		propEditBinName += ".exe"
+	}
+	copyTestBinary(t, exePath, filepath.Join(binDir, propEditBinName))
+
+	outputDir := filepath.Join(root, "output")
+	finalPath := filepath.Join(outputDir, "Movie.mkv")
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GO_WANT_JOBRUNNER_GUISERVER_HELPER", "1")
+	t.Setenv("GO_WANT_PROPEDIT_HELPER", "1")
+	t.Setenv("PROPEDIT_HELPER_MODE", "fail")
+
+	originalPath := makemkvconBinaryPath
+	makemkvconBinaryPath = exePath
+	defer func() {
+		makemkvconBinaryPath = originalPath
+	}()
+
+	jobRunner := NewJobRunner(nil)
+	req := StartRequest{
+		SourceName:   "Movie",
+		OutputName:   "Movie.mkv",
+		OutputPath:   finalPath,
+		PlaylistName: "00801.MPLS",
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Movie", "path": isoPath, "type": "iso"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"playlistName": "00801.MPLS",
+				"video":        map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+				"audio":        []any{map[string]any{"id": "A2", "sourceIndex": 1, "name": "国语", "language": "chi", "selected": true}},
+				"subtitles":    []any{},
+				"makemkv":      map[string]any{"playlistName": "00801.MPLS", "titleId": 1, "audio": []any{}, "subtitles": []any{}},
+			},
+			"outputPath": finalPath,
+		}),
+	}
+
+	_, _, err = jobRunner.Execute(context.Background(), req, nil)
+	if err == nil || !strings.Contains(err.Error(), "mkvpropedit failed") {
+		t.Fatalf("expected mkvpropedit failure error, got %v", err)
+	}
+	if _, statErr := os.Stat(finalPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected finalPath not to exist after failure, got %v", statErr)
+	}
+	entries, readErr := os.ReadDir(outputDir)
+	if readErr != nil {
+		t.Fatalf("ReadDir(outputDir) failed: %v", readErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected outputDir to have no leftover hidden workDir, got %v", describeDirEntries(outputDir))
 	}
 }
 
 func TestJobRunnerSkipsDateOverrideWhenExpireDateIsNil(t *testing.T) {
-	jobRunner := NewJobRunner(&stubRunner{})
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable failed: %v", err)
+	}
+
 	root := t.TempDir()
-	stubBinary := filepath.Join(root, "makemkvcon")
-	logPath := filepath.Join(root, "invocations.log")
-	script := strings.Join([]string{
-		"#!/bin/sh",
-		"printf '%s\n' \"$0 $*\" >> \"" + logPath + "\"",
-		"if [ \"$1\" = \"info\" ]; then",
-		"  printf 'TINFO:4,16,0,\"00801\"\\n'",
-		"  exit 0",
-		"fi",
-		"if [ \"$3\" = \"mkv\" ]; then",
-		"  outdir=$6",
-		"  mkdir -p \"$outdir\"",
-		"  : > \"$outdir/title_t00.mkv\"",
-		"  exit 0",
-		"fi",
-		"exit 99",
-	}, "\n")
-	if err := os.WriteFile(stubBinary, []byte(script), 0o755); err != nil {
+	isoPath := filepath.Join(root, "Movie.iso")
+	if err := os.WriteFile(isoPath, []byte("iso"), 0o644); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
+	finalPath := filepath.Join(root, "out", "Movie.mkv")
+
+	t.Setenv("GO_WANT_JOBRUNNER_GUISERVER_HELPER", "1")
+
 	originalPath := makemkvconBinaryPath
-	makemkvconBinaryPath = stubBinary
+	makemkvconBinaryPath = exePath
 	defer func() {
 		makemkvconBinaryPath = originalPath
 	}()
 
 	nowCalled := false
 	setDateCalled := false
+	jobRunner := NewJobRunner(nil)
 	jobRunner.makeMKVDateOverride = makemkv.NewCommandDateOverride(nil).
 		WithNow(func() time.Time {
 			nowCalled = true
@@ -1198,20 +1884,38 @@ func TestJobRunnerSkipsDateOverrideWhenExpireDateIsNil(t *testing.T) {
 			return nil
 		})
 
-	infoOutput, err := jobRunner.defaultRunMakeMKVInfo(context.Background(), "/bd_input/Disc/BDMV")
-	if err != nil {
-		t.Fatalf("defaultRunMakeMKVInfo returned error: %v", err)
+	req := StartRequest{
+		SourceName:   "Movie",
+		OutputName:   "Movie.mkv",
+		OutputPath:   finalPath,
+		PlaylistName: "00801.MPLS",
+		PayloadJSON: marshalPayload(t, map[string]any{
+			"source": map[string]any{"name": "Movie", "path": isoPath, "type": "iso"},
+			"bdinfo": map[string]any{"playlistName": "00801.MPLS"},
+			"draft": map[string]any{
+				"playlistName": "00801.MPLS",
+				"video":        map[string]any{"name": "", "codec": "HEVC", "resolution": "2160p"},
+				"audio":        []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English", "language": "eng", "selected": true}},
+				"subtitles":    []any{},
+				"makemkv":      map[string]any{"playlistName": "00801.MPLS", "titleId": 1, "audio": []any{}, "subtitles": []any{}},
+			},
+			"outputPath": finalPath,
+		}),
 	}
-	if titleID, lookupErr := LookupMakeMKVTitleIDByPlaylist(infoOutput, "00801.MPLS"); lookupErr != nil || titleID != 4 {
-		t.Fatalf("expected robot info for playlist lookup, got titleID=%d err=%v output=%q", titleID, lookupErr, string(infoOutput))
-	}
-	if err := jobRunner.defaultRunMakeMKVMKV(context.Background(), "/bd_input/Disc/BDMV", 4, t.TempDir(), nil); err != nil {
-		t.Fatalf("defaultRunMakeMKVMKV returned error: %v", err)
+
+	if _, _, err := jobRunner.Execute(context.Background(), req, nil); err != nil {
+		t.Fatalf("Execute returned error: %v", err)
 	}
 	if nowCalled {
 		t.Fatal("did not expect date comparison when expireDate is nil")
 	}
 	if setDateCalled {
 		t.Fatal("did not expect system date adjustment when expireDate is nil")
+	}
+}
+
+func TestNormalizeRunnerErrorPreservesBinaryName(t *testing.T) {
+	if got := normalizeRunnerError(errors.New("plain error")); got != "plain error" {
+		t.Fatalf("expected plain error unchanged, got %q", got)
 	}
 }

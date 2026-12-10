@@ -2,7 +2,7 @@
 <profile>
     <name lang="eng">Keep All But No Core</name>
 
-    <mkvSettings ignoreForcedSubtitlesFlag="true" useISO639Type2T="false" setFirstAudioTrackAsDefault="true" setFirstSubtitleTrackAsDefault="true" setFirstForcedSubtitleTrackAsDefault="true" insertFirstChapter00IfMissing="true" />
+    <mkvSettings ignoreForcedSubtitlesFlag="false" useISO639Type2T="false" setFirstAudioTrackAsDefault="false" setFirstSubtitleTrackAsDefault="false" setFirstForcedSubtitleTrackAsDefault="false" insertFirstChapter00IfMissing="true" />
 
     <profileSettings app_DefaultSelectionString="+sel:all,-sel:core" />
 
