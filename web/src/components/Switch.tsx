@@ -1,3 +1,5 @@
+import { cn } from '../lib/cn';
+
 type SwitchProps = {
   checked: boolean;
   disabled?: boolean;
@@ -9,12 +11,10 @@ type SwitchProps = {
 export function Switch({
   checked,
   disabled = false,
-  className = '',
+  className,
   'aria-label': ariaLabel,
   onChange,
 }: SwitchProps) {
-  const classes = ['ui-switch', checked ? 'is-on' : 'is-off', className].filter(Boolean).join(' ');
-
   return (
     <button
       type="button"
@@ -22,12 +22,22 @@ export function Switch({
       aria-checked={checked}
       aria-label={ariaLabel}
       disabled={disabled}
-      className={classes}
       onClick={() => onChange?.()}
+      className={cn(
+        'relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        checked ? 'bg-blue-600' : 'bg-zinc-200',
+        className
+      )}
     >
-      <span className="ui-switch-track" aria-hidden="true">
-        <span className="ui-switch-thumb" />
-      </span>
+      <span
+        aria-hidden="true"
+        className={cn(
+          'pointer-events-none block h-5 w-5 rounded-full bg-white shadow-xs transition-transform',
+          checked ? 'translate-x-4' : 'translate-x-0'
+        )}
+      />
     </button>
   );
 }

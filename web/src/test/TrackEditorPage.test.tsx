@@ -85,16 +85,8 @@ function createRecommendationDraft() {
 }
 
 describe('TrackEditorPage', () => {
-  it('renders the editor inside workspace and table cards', () => {
-    const { container } = render(<TrackEditorPage locale="en" draft={createDraft()} onChange={vi.fn()} />);
-
-    expect(container.querySelector('.workspace-card.editor-workspace')).not.toBeNull();
-    expect(container.querySelectorAll('.editor-section-card').length).toBeGreaterThan(0);
-    expect(container.querySelectorAll('.track-section-panel').length).toBeGreaterThan(1);
-  });
-
-  it('shows audio format only in the audio table and keeps subtitle headers unchanged', () => {
-    const { container } = render(<TrackEditorPage locale="en" draft={createDraft()} onChange={vi.fn()} />);
+  it('renders audio format only in the audio table and keeps subtitle headers clean', () => {
+    render(<TrackEditorPage locale="en" draft={createDraft()} onChange={vi.fn()} />);
 
     const [audioTable, subtitleTable] = screen.getAllByRole('table');
     expect(within(audioTable).getAllByRole('columnheader').map((header) => header.textContent?.trim())).toEqual([
@@ -102,30 +94,28 @@ describe('TrackEditorPage', () => {
       'ID',
       'Track',
       'Language',
-      'Audio Format',
+      'Format',
       'Include',
       'Default',
     ]);
     expect(
-      within(subtitleTable).getAllByRole('columnheader').map((header) => header.textContent?.trim()),
+      within(subtitleTable).getAllByRole('columnheader').map((header) => header.textContent?.trim())
     ).toEqual(['Move', 'ID', 'Track', 'Language', 'Include', 'Default', 'Forced']);
 
     expect(screen.getByText('A1')).toBeInTheDocument();
     expect(screen.getByText('A2')).toBeInTheDocument();
     expect(screen.getByText('TrueHD.7.1.Atmos')).toBeInTheDocument();
     expect(screen.getByText('DTS-HD.MA.7.1')).toBeInTheDocument();
-    expect(screen.queryByRole('columnheader', { name: 'Details' })).not.toBeInTheDocument();
-    expect(container.querySelector('.track-editor-table .col-drag')).toHaveClass('col-drag');
   });
 
   it('renders dolby vision video attributes directly from the unified DV.HDR hdrType', () => {
     render(<TrackEditorPage locale="en" draft={createDraft()} onChange={vi.fn()} />);
 
-    expect(screen.getByText(/video source attributes: hevc \/ 2160p \/ dv\.hdr/i)).toBeInTheDocument();
-    expect(screen.queryByText(/video source attributes: hevc \/ 2160p \/ hdr\.dv/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/video: hevc \/ 2160p \/ dv\.hdr/i)).toBeInTheDocument();
+    expect(screen.queryByText(/video: hevc \/ 2160p \/ hdr\.dv/i)).not.toBeInTheDocument();
   });
 
-  it('renders Dolby Vision P7 FEL and P7 MEL profiles in video source attributes and video track name input', () => {
+  it('renders Dolby Vision P7 FEL and P7 MEL profiles in video attributes and video track name input', () => {
     const felDraft = {
       ...createDraft(),
       video: {
@@ -139,9 +129,7 @@ describe('TrackEditorPage', () => {
     const { rerender } = render(<TrackEditorPage locale="en" draft={felDraft} onChange={vi.fn()} />);
 
     expect(screen.getByLabelText(/video track name/i)).toHaveValue('HEVC / 2160p / DV.HDR (P7 FEL)');
-    expect(
-      screen.getByText('Video source attributes: HEVC / 2160p / DV.HDR (P7 FEL)')
-    ).toBeInTheDocument();
+    expect(screen.getByText('Video: HEVC / 2160p / DV.HDR (P7 FEL)')).toBeInTheDocument();
 
     const melDraft = {
       ...createDraft(),
@@ -156,12 +144,10 @@ describe('TrackEditorPage', () => {
     rerender(<TrackEditorPage locale="zh" draft={melDraft} onChange={vi.fn()} />);
 
     expect(screen.getByLabelText(/视频轨道名称/i)).toHaveValue('HEVC / 2160p / DV.HDR (P7 MEL)');
-    expect(
-      screen.getByText('视频源属性: HEVC / 2160p / DV.HDR (P7 MEL)')
-    ).toBeInTheDocument();
+    expect(screen.getByText('视频属性: HEVC / 2160p / DV.HDR (P7 MEL)')).toBeInTheDocument();
   });
 
-  it('renders overview cards for title, video source attributes, and filename preview', () => {
+  it('renders metadata inputs with concise placeholders and output filename input', () => {
     render(
       <TrackEditorPage
         locale="en"
@@ -173,44 +159,11 @@ describe('TrackEditorPage', () => {
       />
     );
 
-    expect(screen.getByRole('heading', { name: /track editor/i }).closest('.page-panel')).not.toBeNull();
-    expect(screen.getByLabelText(/^title$/i).closest('.editor-field-full')).not.toBeNull();
-    expect(screen.getByLabelText(/video track name/i).closest('.editor-field-full')).not.toBeNull();
-    expect(screen.getByLabelText(/output filename/i).closest('.editor-overview-card-wide')).not.toBeNull();
-    expect(screen.getByText(/video source attributes: hevc \/ 2160p \/ dv\.hdr/i).closest('.editor-overview-card')).not.toBeNull();
-    expect(
-      screen.getByText(/recommended: name \+ year, example: nightcrawler\.2014/i).closest('.editor-meta-line')
-    ).not.toBeNull();
-  });
-
-  it('renders the release group card to the right of video track name in both locales', () => {
-    const { container, rerender } = render(
-      <TrackEditorPage locale="en" draft={createDraft()} onChange={vi.fn()} />
-    );
-
-    const rowEn = container.querySelector('.editor-overview-row');
-    expect(rowEn).not.toBeNull();
-    const cardsEn = Array.from(rowEn!.querySelectorAll('.editor-overview-card'));
-    expect(cardsEn).toHaveLength(3);
-    expect(cardsEn.map((card) => card.querySelector('label')?.textContent)).toEqual([
-      'Title',
-      'Video track name',
-      'Release group',
-    ]);
-    expect(screen.getByLabelText(/release group/i).closest('.editor-field-full')).not.toBeNull();
-
-    rerender(<TrackEditorPage locale="zh" draft={createDraft()} onChange={vi.fn()} />);
-
-    const rowZh = container.querySelector('.editor-overview-row');
-    expect(rowZh).not.toBeNull();
-    const cardsZh = Array.from(rowZh!.querySelectorAll('.editor-overview-card'));
-    expect(cardsZh).toHaveLength(3);
-    expect(cardsZh.map((card) => card.querySelector('label')?.textContent)).toEqual([
-      '标题',
-      '视频轨道名称',
-      '发行组',
-    ]);
-    expect(screen.getByLabelText(/发行组/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /track editor/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^title$/i)).toHaveAttribute('placeholder', 'Nightcrawler.2014');
+    expect(screen.getByLabelText(/video track name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/release group/i)).toHaveAttribute('placeholder', 'CHD');
+    expect(screen.getByLabelText(/output filename/i)).toHaveValue('Demo.Title.2160p.DV.mkv');
   });
 
   it('updates draft releaseGroup when release group input changes', () => {
@@ -247,7 +200,7 @@ describe('TrackEditorPage', () => {
           expect.objectContaining({ id: 'A1', default: false }),
           expect.objectContaining({ id: 'A2', default: true }),
         ],
-      }),
+      })
     );
   });
 
@@ -264,7 +217,7 @@ describe('TrackEditorPage', () => {
           expect.objectContaining({ id: 'S1', selected: false, default: false }),
           expect.objectContaining({ id: 'S2', selected: true, default: false }),
         ],
-      }),
+      })
     );
   });
 
@@ -281,7 +234,7 @@ describe('TrackEditorPage', () => {
           ],
         }}
         onChange={onChange}
-      />,
+      />
     );
 
     const disabledDefault = screen.getByRole('switch', { name: /default english pgs/i });
@@ -313,11 +266,8 @@ describe('TrackEditorPage', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        audio: [
-          expect.objectContaining({ id: 'A2' }),
-          expect.objectContaining({ id: 'A1' }),
-        ],
-      }),
+        audio: [expect.objectContaining({ id: 'A2' }), expect.objectContaining({ id: 'A1' })],
+      })
     );
   });
 
@@ -335,7 +285,7 @@ describe('TrackEditorPage', () => {
           ],
         }}
         onChange={onChange}
-      />,
+      />
     );
 
     const source = screen.getByRole('button', { name: /drag english atmos/i });
@@ -361,7 +311,7 @@ describe('TrackEditorPage', () => {
           expect.objectContaining({ id: 'A3' }),
           expect.objectContaining({ id: 'A1' }),
         ],
-      }),
+      })
     );
   });
 
@@ -369,17 +319,13 @@ describe('TrackEditorPage', () => {
     const onChange = vi.fn();
     render(<TrackEditorPage locale="en" draft={createDraft()} onChange={onChange} />);
 
-    expect(screen.getByRole('button', { name: /drag commentary/i })).toHaveTextContent('↕');
     fireEvent.keyDown(screen.getByRole('button', { name: /drag commentary/i }), { key: 'ArrowUp' });
 
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        audio: [
-          expect.objectContaining({ id: 'A2' }),
-          expect.objectContaining({ id: 'A1' }),
-        ],
-      }),
+        audio: [expect.objectContaining({ id: 'A2' }), expect.objectContaining({ id: 'A1' })],
+      })
     );
   });
 
@@ -431,7 +377,7 @@ describe('TrackEditorPage', () => {
           expect.objectContaining({ id: 'A4', selected: true, default: false }),
           expect.objectContaining({ id: 'A3', selected: false, default: false }),
         ],
-      }),
+      })
     );
   });
 
@@ -450,11 +396,11 @@ describe('TrackEditorPage', () => {
           expect.objectContaining({ id: 'S4', selected: true, default: false }),
           expect.objectContaining({ id: 'S3', selected: false, default: false }),
         ],
-      }),
+      })
     );
   });
 
-  it('renders the bottom editor actions in a dedicated spaced container', () => {
+  it('renders bottom navigation buttons and selected track counts', () => {
     render(
       <TrackEditorPage
         locale="en"
@@ -462,20 +408,12 @@ describe('TrackEditorPage', () => {
         onChange={vi.fn()}
         onBack={vi.fn()}
         onNext={vi.fn()}
-      />,
+      />
     );
 
-    expect(screen.getByRole('button', { name: /back/i }).closest('.editor-actions')).not.toBeNull();
-    expect(screen.getByRole('button', { name: /continue to review/i }).closest('.editor-actions')).not.toBeNull();
-  });
-
-  it('wraps audio and subtitle tables in dedicated track section panels', () => {
-    render(<TrackEditorPage locale="en" draft={createDraft()} onChange={vi.fn()} />);
-
-    expect(screen.getByRole('heading', { name: /^audio$/i }).closest('.editor-track-section')).not.toBeNull();
-    expect(screen.getByRole('heading', { name: /^subtitles$/i }).closest('.editor-track-section')).not.toBeNull();
-    expect(screen.getAllByRole('table')[0].closest('.track-section-panel')).not.toBeNull();
-    expect(screen.getAllByRole('table')[1].closest('.track-section-panel')).not.toBeNull();
+    expect(screen.getByRole('button', { name: /back/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /continue/i })).toBeInTheDocument();
+    expect(screen.getAllByText('2 / 2')).toHaveLength(2);
   });
 
   it('renders resolve warnings, filename validation/reset, reorder buttons, select-all, and forced switch', () => {
@@ -493,25 +431,22 @@ describe('TrackEditorPage', () => {
         onResetFilename={onResetFilename}
         onChange={onChange}
         onNext={vi.fn()}
-      />,
+      />
     );
 
     expect(screen.getByRole('status')).toHaveTextContent('Playlist matched 2 angle titles');
     expect(screen.getByText(/cannot contain \/ \\ :/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /continue to review/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /continue/i })).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('button', { name: /reset to preview/i }));
+    fireEvent.click(screen.getByRole('button', { name: /reset/i }));
     expect(onResetFilename).toHaveBeenCalledTimes(1);
 
     expect(screen.getByRole('button', { name: 'Move up English Atmos' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Move down English Atmos' }));
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        audio: [
-          expect.objectContaining({ id: 'A2' }),
-          expect.objectContaining({ id: 'A1' }),
-        ],
-      }),
+        audio: [expect.objectContaining({ id: 'A2' }), expect.objectContaining({ id: 'A1' })],
+      })
     );
 
     onChange.mockClear();
@@ -522,7 +457,7 @@ describe('TrackEditorPage', () => {
           expect.objectContaining({ id: 'A1', selected: false, default: false }),
           expect.objectContaining({ id: 'A2', selected: false, default: false }),
         ],
-      }),
+      })
     );
 
     onChange.mockClear();
@@ -533,18 +468,15 @@ describe('TrackEditorPage', () => {
           expect.objectContaining({ id: 'S1', selected: true }),
           expect.objectContaining({ id: 'S2', selected: true }),
         ],
-      }),
+      })
     );
 
     onChange.mockClear();
     fireEvent.click(screen.getByRole('switch', { name: /forced english pgs/i }));
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        subtitles: [
-          expect.objectContaining({ id: 'S1', forced: true }),
-          expect.objectContaining({ id: 'S2' }),
-        ],
-      }),
+        subtitles: [expect.objectContaining({ id: 'S1', forced: true }), expect.objectContaining({ id: 'S2' })],
+      })
     );
   });
 
@@ -574,12 +506,12 @@ describe('TrackEditorPage', () => {
     ];
 
     const { rerender } = render(
-      <TrackEditorPage locale="zh" draft={createDraft()} warnings={warnings} onChange={vi.fn()} />,
+      <TrackEditorPage locale="zh" draft={createDraft()} warnings={warnings} onChange={vi.fn()} />
     );
 
     const statusZh = screen.getByRole('status');
     expect(statusZh).toHaveTextContent(
-      'MakeMKV 检测到杜比视界视频流，但 BDInfo 文本未标注杜比视界；已自动开启杜比视界合并。',
+      'MakeMKV 检测到杜比视界视频流，但 BDInfo 文本未标注杜比视界；已自动开启杜比视界合并。'
     );
     expect(statusZh).toHaveTextContent('BDInfo 标注了杜比视界，但 MakeMKV 未在该播放列表中检测到杜比视界视频流。');
     expect(statusZh).toHaveTextContent('播放列表 00800.MPLS 在 MakeMKV 中匹配到 2 个多视角标题；已选用标题 3。');
@@ -589,7 +521,7 @@ describe('TrackEditorPage', () => {
 
     const statusEn = screen.getByRole('status');
     expect(statusEn).toHaveTextContent(
-      'MakeMKV detected a Dolby Vision stream even though BDInfo did not report Dolby Vision; enabled Dolby Vision merge.',
+      'MakeMKV detected a Dolby Vision stream even though BDInfo did not report Dolby Vision; enabled Dolby Vision merge.'
     );
     expect(statusEn).toHaveTextContent('Playlist 00800.MPLS matched 2 angle titles in MakeMKV; using title 3.');
   });

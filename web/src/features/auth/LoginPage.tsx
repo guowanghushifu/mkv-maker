@@ -1,4 +1,5 @@
 import { FormEvent, useState } from 'react';
+import { Disc3, Eye, EyeOff } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { getMessages, type Locale } from '../../i18n';
 
@@ -10,6 +11,7 @@ type LoginPageProps = {
 
 export function LoginPage({ locale = 'zh', onSuccess, error: externalError }: LoginPageProps) {
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const text = getMessages(locale);
 
@@ -25,30 +27,58 @@ export function LoginPage({ locale = 'zh', onSuccess, error: externalError }: Lo
   };
 
   return (
-    <section className="login-screen">
-      <div className="login-card">
-        <div className="login-brand-mark">MM</div>
-        <div className="login-panel-intro">
-          <h2>{text.login.title}</h2>
+    <main className="flex-1 grid place-items-center px-4 py-8">
+      <div className="w-full max-w-sm rounded-2xl border border-zinc-200/90 bg-white p-6 sm:p-7 shadow-xs">
+        <div className="mx-auto mb-4 h-10 w-10 rounded-xl bg-zinc-900 text-white grid place-items-center">
+          <Disc3 className="h-5 w-5" aria-hidden="true" />
         </div>
-        <form onSubmit={handleSubmit} className="login-form login-card-form">
-          <div className="login-form-field">
-            <label htmlFor="password">{text.login.passwordLabel}</label>
-            <input
-              id="password"
-              type="password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder={text.login.passwordPlaceholder}
-            />
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-900 text-center mb-6">
+          {text.login.title}
+        </h1>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="password" className="block text-xs font-medium text-zinc-600 mb-1.5">
+              {text.login.passwordLabel}
+            </label>
+            <div className="relative">
+              <input
+                id="password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder={text.login.passwordPlaceholder}
+                className="w-full h-10 rounded-lg border border-zinc-200 bg-white pl-3 pr-10 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((current) => !current)}
+                aria-label={showPassword ? text.login.hidePassword : text.login.showPassword}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+              >
+                {showPassword ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
-          {error ? <p className="error-text">{error}</p> : null}
-          {externalError ? <p className="error-text">{externalError}</p> : null}
-          <Button type="submit" className="login-submit-button">
+          {error ? (
+            <p className="text-xs text-red-600" role="alert">
+              {error}
+            </p>
+          ) : null}
+          {externalError ? (
+            <p className="text-xs text-red-600" role="alert">
+              {externalError}
+            </p>
+          ) : null}
+          <Button type="submit" className="w-full h-10">
             {text.login.continueButton}
           </Button>
         </form>
       </div>
-    </section>
+    </main>
   );
 }

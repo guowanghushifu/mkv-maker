@@ -1,5 +1,6 @@
-import { Layout } from './components/Layout';
+import { Languages, Loader2 } from 'lucide-react';
 import { Button } from './components/Button';
+import { Layout } from './components/Layout';
 import { LoginPage } from './features/auth/LoginPage';
 import { BDInfoPage } from './features/bdinfo/BDInfoPage';
 import { TrackEditorPage } from './features/draft/TrackEditorPage';
@@ -11,15 +12,20 @@ function App() {
   const workflow = useRemuxWorkflow();
 
   if (workflow.authStatus === 'checking') {
-    return <div className="login-state" aria-busy="true" />;
+    return (
+      <div className="min-h-dvh bg-zinc-50 grid place-items-center" aria-busy="true">
+        <Loader2 className="h-5 w-5 animate-spin text-zinc-400" aria-hidden="true" />
+      </div>
+    );
   }
 
   if (workflow.currentStep === 'login') {
     return (
-      <div className="login-state">
-        <div className="login-state-actions">
-          <Button variant="subtle" className="locale-toggle" onClick={workflow.toggleLocale}>
-            {workflow.locale === 'zh' ? '中文 / EN' : 'EN / 中文'}
+      <div className="min-h-dvh bg-zinc-50 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+        <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-end">
+          <Button variant="ghost" size="sm" onClick={workflow.toggleLocale}>
+            <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{workflow.locale === 'zh' ? '中文 / EN' : 'EN / 中文'}</span>
           </Button>
         </div>
         <LoginPage locale={workflow.locale} onSuccess={workflow.handleLogin} error={workflow.loginError} />

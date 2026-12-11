@@ -1,33 +1,35 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Button } from '../components/Button';
-import { SummaryCard } from '../components/SummaryCard';
+import { StatusBadge } from '../components/StatusBadge';
 
 describe('UI primitives', () => {
-  it('renders button variants with shared base classes', () => {
+  it('renders button variants and sizes cleanly', () => {
     render(
       <>
         <Button onClick={vi.fn()}>Primary</Button>
-        <Button variant="subtle">Subtle</Button>
+        <Button variant="subtle" size="sm">
+          Subtle
+        </Button>
+        <Button variant="danger">Danger</Button>
+        <Button variant="ghost">Ghost</Button>
       </>
     );
 
-    expect(screen.getByRole('button', { name: 'Primary' })).toHaveClass('ui-button', 'ui-button-primary');
-    expect(screen.getByRole('button', { name: 'Subtle' })).toHaveClass('ui-button', 'ui-button-subtle');
+    expect(screen.getByRole('button', { name: 'Primary' })).toHaveClass('bg-zinc-900', 'h-9');
+    expect(screen.getByRole('button', { name: 'Subtle' })).toHaveClass('border-zinc-200', 'h-8');
+    expect(screen.getByRole('button', { name: 'Danger' })).toHaveClass('bg-red-600');
+    expect(screen.getByRole('button', { name: 'Ghost' })).toHaveClass('text-zinc-600');
   });
 
-  it('renders summary card labels and values with supplied shell class names', () => {
-    render(
-      <SummaryCard
-        className="review-summary-card"
-        labelClassName="summary-label"
-        valueClassName="summary-value"
-        label="Source"
-        value="Nightcrawler Disc"
-      />
-    );
+  it('renders localized status badges for running, succeeded, and failed jobs', () => {
+    const { rerender } = render(<StatusBadge status="running" locale="en" />);
+    expect(screen.getByText('Running')).toHaveClass('text-amber-700');
 
-    expect(screen.getByText('Source').closest('.review-summary-card')).not.toBeNull();
-    expect(screen.getByText('Nightcrawler Disc')).toHaveClass('summary-value');
+    rerender(<StatusBadge status="succeeded" locale="en" />);
+    expect(screen.getByText('Succeeded')).toHaveClass('text-emerald-700');
+
+    rerender(<StatusBadge status="failed" locale="zh" />);
+    expect(screen.getByText('失败')).toHaveClass('text-red-700');
   });
 });

@@ -12,31 +12,7 @@ const source = {
 };
 
 describe('BDInfoPage', () => {
-  it('renders bdinfo as a single-pane workspace after removing the right-side cards', () => {
-    const { container } = render(
-      <BDInfoPage
-        locale="en"
-        source={source}
-        bdinfoText=""
-        parsed={null}
-        error={null}
-        loading={false}
-        onBack={vi.fn()}
-        onTextChange={vi.fn()}
-        onSubmit={vi.fn()}
-      />,
-    );
-
-    expect(container.querySelector('.workspace-card.bdinfo-workspace')).not.toBeNull();
-    expect(container.querySelector('.bdinfo-layout')).not.toBeNull();
-    expect(container.querySelector('.bdinfo-layout.bdinfo-layout-single')).not.toBeNull();
-    expect(container.querySelector('.bdinfo-sidebar')).toBeNull();
-    expect(container.querySelector('.bdinfo-source-card')).toBeNull();
-    expect(container.querySelector('.bdinfo-summary-card')).toBeNull();
-    expect(screen.getByText(/bdinfo example/i).closest('.supporting-card')).not.toBeNull();
-  });
-
-  it('renders the bdinfo sample below the actions instead of inside the sidebar', () => {
+  it('renders clean single-pane BDInfo editor with collapsible sample', () => {
     render(
       <BDInfoPage
         locale="en"
@@ -48,23 +24,18 @@ describe('BDInfoPage', () => {
         onBack={vi.fn()}
         onTextChange={vi.fn()}
         onSubmit={vi.fn()}
-      />,
+      />
     );
 
-    expect(screen.getByRole('heading', { name: /required bdinfo/i }).closest('.page-panel')).not.toBeNull();
-    expect(screen.getByPlaceholderText(/paste full bdinfo text here/i).closest('.bdinfo-composer')).not.toBeNull();
-    expect(screen.getByRole('button', { name: /back/i }).closest('.bdinfo-actions')).not.toBeNull();
-    expect(screen.getByRole('button', { name: /parse bdinfo and continue/i }).closest('.bdinfo-actions')).not.toBeNull();
-    expect(screen.getByText(/bdinfo example/i).closest('.bdinfo-sidebar')).toBeNull();
-    expect(screen.getByText(/bdinfo example/i).closest('.bdinfo-sample')).not.toBeNull();
-    expect(screen.getByText(/disc title:\s+the amateur 2025/i).closest('.bdinfo-sample-pre')).not.toBeNull();
+    expect(screen.getByRole('heading', { name: /^bdinfo$/i })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/paste full bdinfo text/i)).toBeInTheDocument();
+    expect(screen.getByText(/bdinfo example/i)).toBeInTheDocument();
     expect(screen.getByText(/disc title:\s+the amateur 2025/i)).toBeInTheDocument();
-    expect(screen.getByText(/presentation graphics\s+english/i)).toBeInTheDocument();
   });
 
-  it('updates the textarea content through onTextChange', () => {
+  it('updates and clears textarea content through onTextChange', () => {
     const onTextChange = vi.fn();
-    render(
+    const { rerender } = render(
       <BDInfoPage
         locale="en"
         source={source}
@@ -75,42 +46,33 @@ describe('BDInfoPage', () => {
         onBack={vi.fn()}
         onTextChange={onTextChange}
         onSubmit={vi.fn()}
-      />,
+      />
     );
 
-    fireEvent.change(screen.getByPlaceholderText(/paste full bdinfo text here/i), {
+    fireEvent.change(screen.getByPlaceholderText(/paste full bdinfo text/i), {
       target: { value: 'PLAYLIST REPORT' },
     });
-
     expect(onTextChange).toHaveBeenCalledWith('PLAYLIST REPORT');
-  });
 
-  it('does not render the removed playlist summary card when parsed data exists', () => {
-    const { container } = render(
+    rerender(
       <BDInfoPage
         locale="en"
         source={source}
         bdinfoText="PLAYLIST REPORT"
-        parsed={{
-          playlistName: '00800.MPLS',
-          rawText: 'PLAYLIST REPORT',
-          audioLabels: ['TrueHD', 'Commentary'],
-          subtitleLabels: ['English', 'French'],
-        }}
+        parsed={null}
         error={null}
         loading={false}
         onBack={vi.fn()}
-        onTextChange={vi.fn()}
+        onTextChange={onTextChange}
         onSubmit={vi.fn()}
-      />,
+      />
     );
 
-    expect(container.querySelector('.bdinfo-summary-card')).toBeNull();
-    expect(container.querySelector('.bdinfo-sidebar')).toBeNull();
-    expect(screen.getByText(/bdinfo example/i).closest('.bdinfo-sample')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /clear/i }));
+    expect(onTextChange).toHaveBeenLastCalledWith('');
   });
 
-  it('preserves bdinfo submit gating and action callbacks in the redesigned workspace', () => {
+  it('preserves submit gating, loading hint, error alert, and action callbacks', () => {
     const onBack = vi.fn();
     const onSubmit = vi.fn();
     const { rerender } = render(
@@ -124,11 +86,10 @@ describe('BDInfoPage', () => {
         onBack={onBack}
         onTextChange={vi.fn()}
         onSubmit={onSubmit}
-      />,
+      />
     );
 
-    const submitButton = screen.getByRole('button', { name: /parse bdinfo and continue/i });
-    expect(submitButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: /continue/i })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /back/i }));
     expect(onBack).toHaveBeenCalledTimes(1);
 
@@ -143,7 +104,7 @@ describe('BDInfoPage', () => {
         onBack={onBack}
         onTextChange={vi.fn()}
         onSubmit={onSubmit}
-      />,
+      />
     );
 
     expect(screen.getByRole('button', { name: /parsing/i })).toBeDisabled();
@@ -155,15 +116,16 @@ describe('BDInfoPage', () => {
         source={source}
         bdinfoText="PLAYLIST REPORT"
         parsed={null}
-        error={null}
+        error="Invalid BDInfo"
         loading={false}
         onBack={onBack}
         onTextChange={vi.fn()}
         onSubmit={onSubmit}
-      />,
+      />
     );
 
-    const enabledSubmitButton = screen.getByRole('button', { name: /parse bdinfo and continue/i });
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid BDInfo');
+    const enabledSubmitButton = screen.getByRole('button', { name: /continue/i });
     expect(enabledSubmitButton).not.toBeDisabled();
     fireEvent.click(enabledSubmitButton);
     expect(onSubmit).toHaveBeenCalledTimes(1);
