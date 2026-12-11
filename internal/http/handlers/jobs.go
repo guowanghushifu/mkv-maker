@@ -3,14 +3,14 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 	"github.com/guowanghushifu/mkv-maker/internal/media"
-	mediabdinfo "github.com/guowanghushifu/mkv-maker/internal/media/bdinfo"
 	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
 
@@ -23,37 +23,43 @@ type JobsHandler struct {
 
 type tasksManager interface {
 	Start(req remux.StartRequest) (remux.Task, error)
-	Current() (remux.Task, error)
-	CurrentLog() (string, error)
+	CurrentSnapshot(logJobID string, logOffset int) (remux.CurrentSnapshot, error)
 	StopCurrent() error
 }
 
 type createJobRequest struct {
-	Source struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		Path string `json:"path"`
-		Type string `json:"type"`
-	} `json:"source"`
-	BDInfo struct {
-		PlaylistName string `json:"playlistName"`
-		RawText      string `json:"rawText"`
-	} `json:"bdinfo"`
-	Draft struct {
-		PlaylistName string `json:"playlistName"`
-	} `json:"draft"`
-	OutputFilename string `json:"outputFilename"`
-	OutputPath     string `json:"outputPath"`
+	SourceID       string          `json:"sourceId"`
+	PlaylistName   string          `json:"playlistName"`
+	OutputFilename string          `json:"outputFilename"`
+	Title          string          `json:"title"`
+	Video          jobVideoRequest `json:"video"`
+	Audio          []jobTrackInput `json:"audio"`
+	Subtitles      []jobTrackInput `json:"subtitles"`
+}
+
+type jobVideoRequest struct {
+	Name       string `json:"name"`
+	Resolution string `json:"resolution"`
+	Codec      string `json:"codec"`
+	HDRType    string `json:"hdrType,omitempty"`
+}
+
+type jobTrackInput struct {
+	ID          string `json:"id"`
+	SourceIndex int    `json:"sourceIndex"`
+	Name        string `json:"name"`
+	Language    string `json:"language"`
+	CodecLabel  string `json:"codecLabel,omitempty"`
+	Default     bool   `json:"default"`
+	Selected    bool   `json:"selected"`
+	Forced      bool   `json:"forced,omitempty"`
 }
 
 const createJobBodyLimit = 2 << 20
 
-func NewJobsHandler(tasks tasksManager, inputDir, outputDir string, deps ...any) *JobsHandler {
-	var scanner SourceScanner
-	for _, dep := range deps {
-		if v, ok := dep.(SourceScanner); ok {
-			scanner = v
-		}
+func NewJobsHandler(tasks tasksManager, inputDir, outputDir string, scanner SourceScanner) *JobsHandler {
+	if scanner == nil {
+		scanner = media.NewScanner()
 	}
 	return &JobsHandler{
 		Tasks:     tasks,
@@ -70,211 +76,183 @@ func (h *JobsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.Tasks == nil {
-		http.Error(w, "jobs service is not configured", http.StatusInternalServerError)
+		apierror.Write(w, http.StatusInternalServerError, "jobs_not_configured", "jobs service is not configured")
 		return
 	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, createJobBodyLimit)
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "invalid request", http.StatusBadRequest)
+	if h.Scanner == nil {
+		apierror.Write(w, http.StatusInternalServerError, "jobs_scanner_not_configured", "jobs source scanner is not configured")
 		return
 	}
 
 	var req createJobRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	sourceType := strings.ToLower(strings.TrimSpace(req.Source.Type))
-	if sourceType != "" && sourceType != "bdmv" && sourceType != "iso" {
-		http.Error(w, "only bdmv sources are supported", http.StatusBadRequest)
-		return
-	}
-	if sourceType != "iso" && !isPathWithinRoot(h.InputDir, req.Source.Path) {
-		http.Error(w, "source path is outside input root", http.StatusBadRequest)
-		return
-	}
-	if err := validateNewOutputPathWithinRoot(h.OutputDir, req.OutputPath); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if !decodeJSONBodyLimited(w, r, createJobBodyLimit, &req) {
 		return
 	}
 
-	parsed, err := mediabdinfo.Parse(req.BDInfo.RawText)
-	if err != nil {
-		http.Error(w, "invalid bdinfo payload", http.StatusBadRequest)
+	sourceID := strings.TrimSpace(req.SourceID)
+	if sourceID == "" {
+		apierror.Write(w, http.StatusBadRequest, "missing_source_id", "missing source id")
 		return
 	}
 
-	playlistName := strings.ToUpper(strings.TrimSpace(parsed.PlaylistName))
+	playlistName := strings.ToUpper(strings.TrimSpace(req.PlaylistName))
 	if playlistName == "" {
-		http.Error(w, "missing playlist name", http.StatusBadRequest)
+		apierror.Write(w, http.StatusBadRequest, "missing_playlist_name", "missing playlist name")
 		return
 	}
-	playlistName = strings.ToUpper(filepath.Base(playlistName))
-	if !playlistNamePattern.MatchString(playlistName) {
-		http.Error(w, "invalid playlist name", http.StatusBadRequest)
-		return
-	}
-	if requested := strings.ToUpper(strings.TrimSpace(req.BDInfo.PlaylistName)); requested != "" && requested != playlistName {
-		http.Error(w, "bdinfo playlist mismatch", http.StatusBadRequest)
-		return
-	}
-	if draftPlaylist := strings.ToUpper(strings.TrimSpace(req.Draft.PlaylistName)); draftPlaylist != "" && draftPlaylist != playlistName {
-		http.Error(w, "draft playlist mismatch", http.StatusBadRequest)
+	if strings.ContainsAny(playlistName, "/\\") || !playlistNamePattern.MatchString(playlistName) {
+		apierror.Write(w, http.StatusBadRequest, "invalid_playlist_name", "invalid playlist name")
 		return
 	}
 
-	sourceID := strings.TrimSpace(req.Source.ID)
-	sourceName := strings.TrimSpace(req.Source.Name)
-	sourcePath := strings.TrimSpace(req.Source.Path)
-	sourcePlaylistRoot := sourcePath
-
-	switch sourceType {
-	case "iso":
-		if h.Scanner == nil {
-			http.Error(w, "jobs source scanner is not configured", http.StatusInternalServerError)
-			return
-		}
-		if sourceID == "" {
-			http.Error(w, "missing source id", http.StatusBadRequest)
-			return
-		}
-		sources, err := h.Scanner.Scan(h.InputDir)
-		if err != nil {
-			http.Error(w, "failed to scan sources", http.StatusInternalServerError)
-			return
-		}
-		source, ok := findSourceByID(sources, sourceID)
-		if !ok {
-			http.Error(w, "source not found", http.StatusNotFound)
-			return
-		}
-		if source.Type != media.SourceISO {
-			http.Error(w, "selected source is not an iso", http.StatusBadRequest)
-			return
-		}
-		if !isPathWithinRoot(h.InputDir, source.Path) {
-			http.Error(w, "source path is outside input root", http.StatusBadRequest)
-			return
-		}
-		sourceID = source.ID
-		sourceName = source.Name
-		sourcePath = source.Path
-		if _, err := os.Stat(sourcePath); err != nil {
-			http.Error(w, "source path does not exist", http.StatusBadRequest)
-			return
-		}
-		sourcePlaylistRoot = sourcePath
-		payloadJSON, err := rewriteSourcePayloadJSON(body, sourcePath, sourceID, sourceName, sourceType)
-		if err != nil {
-			http.Error(w, "failed to encode job payload", http.StatusInternalServerError)
-			return
-		}
-		startRequest := remux.StartRequest{
-			SourceID:     sourceID,
-			SourceType:   strings.TrimSpace(string(source.Type)),
-			SourceName:   sourceName,
-			OutputName:   strings.TrimSpace(req.OutputFilename),
-			OutputPath:   strings.TrimSpace(req.OutputPath),
-			PlaylistName: playlistName,
-			PayloadJSON:  payloadJSON,
-		}
-		task, err := h.Tasks.Start(startRequest)
-		if err != nil {
-			if errors.Is(err, remux.ErrTaskAlreadyRunning) {
-				http.Error(w, "task already running", http.StatusConflict)
-				return
-			}
-			http.Error(w, "failed to create job", http.StatusInternalServerError)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusAccepted)
-		if err := json.NewEncoder(w).Encode(task); err != nil {
-			http.Error(w, "failed to encode response", http.StatusInternalServerError)
-		}
-		return
-	case "bdmv":
-		if _, err := os.Stat(sourcePath); err != nil {
-			http.Error(w, "source path does not exist", http.StatusBadRequest)
-			return
-		}
-		if strings.EqualFold(filepath.Base(sourcePlaylistRoot), "BDMV") {
-			sourcePlaylistRoot = filepath.Dir(sourcePlaylistRoot)
-		}
-	default:
-		http.Error(w, "only bdmv and iso sources are supported", http.StatusBadRequest)
+	outputFilename := strings.TrimSpace(req.OutputFilename)
+	if outputFilename == "" {
+		apierror.Write(w, http.StatusBadRequest, "missing_output_filename", "missing output filename")
 		return
 	}
-	if sourceType != "iso" {
-		if _, err := findPlaylistFilePath(sourcePlaylistRoot, playlistName); err != nil {
-			http.Error(w, "playlist does not exist in selected source", http.StatusBadRequest)
+	if err := validateOutputFilename(outputFilename); err != nil {
+		apierror.Write(w, http.StatusBadRequest, "invalid_output_filename", err.Error())
+		return
+	}
+	outputPath := filepath.Join(h.OutputDir, outputFilename)
+	if err := validateNewOutputPathWithinRoot(h.OutputDir, outputPath); err != nil {
+		apierror.Write(w, http.StatusBadRequest, "invalid_output_path", err.Error())
+		return
+	}
+
+	for _, track := range req.Audio {
+		if track.Selected && track.SourceIndex < 0 {
+			apierror.Write(w, http.StatusBadRequest, "invalid_track_index", "audio sourceIndex must be non-negative")
 			return
 		}
 	}
-	payloadJSON := strings.TrimSpace(string(body))
-	if payloadJSON == "" {
-		encoded, err := json.Marshal(req)
+	for _, track := range req.Subtitles {
+		if track.Selected && track.SourceIndex < 0 {
+			apierror.Write(w, http.StatusBadRequest, "invalid_track_index", "subtitle sourceIndex must be non-negative")
+			return
+		}
+	}
+
+	sources, err := h.Scanner.Scan(h.InputDir)
+	if err != nil {
+		writeScanError(w, h.InputDir, err)
+		return
+	}
+	source, ok := findSourceByID(sources, sourceID)
+	if !ok {
+		apierror.Write(w, http.StatusNotFound, "source_not_found", "source not found")
+		return
+	}
+	if !isPathWithinRoot(h.InputDir, source.Path) {
+		apierror.Write(w, http.StatusBadRequest, "invalid_source_path", "source path is outside input root")
+		return
+	}
+	if source.Type != media.SourceBDMV && source.Type != media.SourceISO {
+		apierror.Write(w, http.StatusBadRequest, "unsupported_source_type", "only bdmv and iso sources are supported")
+		return
+	}
+	if _, err := os.Stat(source.Path); err != nil {
+		apierror.Write(w, http.StatusBadRequest, "source_not_accessible", "source path does not exist")
+		return
+	}
+
+	draftSourcePath := source.Path
+	makeMKVSourcePath := source.Path
+	if source.Type == media.SourceBDMV {
+		playlistRoot := source.Path
+		if strings.EqualFold(filepath.Base(playlistRoot), "BDMV") {
+			playlistRoot = filepath.Dir(playlistRoot)
+		}
+		playlistPath, err := findPlaylistFilePath(playlistRoot, playlistName)
 		if err != nil {
-			http.Error(w, "failed to encode job payload", http.StatusInternalServerError)
+			apierror.Write(w, http.StatusBadRequest, "playlist_not_found", "playlist does not exist in selected source")
 			return
 		}
-		payloadJSON = string(encoded)
+		draftSourcePath = playlistPath
 	}
+
+	audioTracks := make([]remux.AudioTrack, 0, len(req.Audio))
+	for _, track := range req.Audio {
+		audioTracks = append(audioTracks, remux.AudioTrack{
+			ID:          track.ID,
+			SourceIndex: track.SourceIndex,
+			Name:        track.Name,
+			Language:    track.Language,
+			CodecLabel:  track.CodecLabel,
+			Default:     track.Default,
+			Selected:    track.Selected,
+		})
+	}
+	subtitleTracks := make([]remux.SubtitleTrack, 0, len(req.Subtitles))
+	for _, track := range req.Subtitles {
+		subtitleTracks = append(subtitleTracks, remux.SubtitleTrack{
+			ID:          track.ID,
+			SourceIndex: track.SourceIndex,
+			Name:        track.Name,
+			Language:    track.Language,
+			Default:     track.Default,
+			Selected:    track.Selected,
+			Forced:      track.Forced,
+		})
+	}
+
+	draft := remux.Draft{
+		Title:             strings.TrimSpace(req.Title),
+		SourcePath:        draftSourcePath,
+		MakeMKVSourcePath: makeMKVSourcePath,
+		Playlist:          playlistName,
+		OutputPath:        outputPath,
+		Video: remux.VideoTrack{
+			Name:       req.Video.Name,
+			Resolution: req.Video.Resolution,
+			Codec:      req.Video.Codec,
+			HDRType:    req.Video.HDRType,
+		},
+		Audio:     audioTracks,
+		Subtitles: subtitleTracks,
+	}
+
 	startRequest := remux.StartRequest{
-		SourceID:     sourceID,
-		SourceType:   strings.TrimSpace(req.Source.Type),
-		SourceName:   sourceName,
-		OutputName:   strings.TrimSpace(req.OutputFilename),
-		OutputPath:   strings.TrimSpace(req.OutputPath),
+		SourceID:     source.ID,
+		SourceType:   string(source.Type),
+		SourceName:   source.Name,
+		OutputName:   outputFilename,
+		OutputPath:   outputPath,
 		PlaylistName: playlistName,
-		PayloadJSON:  payloadJSON,
+		Draft:        &draft,
 	}
+
 	task, err := h.Tasks.Start(startRequest)
 	if err != nil {
-		if errors.Is(err, remux.ErrTaskAlreadyRunning) {
-			http.Error(w, "task already running", http.StatusConflict)
-			return
+		switch {
+		case errors.Is(err, remux.ErrTaskAlreadyRunning):
+			apierror.Write(w, http.StatusConflict, "task_already_running", "task already running")
+		case errors.Is(err, remux.ErrInvalidDraft):
+			apierror.Write(w, http.StatusBadRequest, "invalid_job_request", err.Error())
+		default:
+			apierror.Write(w, http.StatusInternalServerError, "job_start_failed", "failed to create job")
 		}
-		http.Error(w, "failed to create job", http.StatusInternalServerError)
 		return
 	}
 
+	encoded, err := json.Marshal(task)
+	if err != nil {
+		apierror.Write(w, http.StatusInternalServerError, "encode_failed", "failed to encode response")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	if err := json.NewEncoder(w).Encode(task); err != nil {
-		http.Error(w, "failed to encode response", http.StatusInternalServerError)
-	}
+	_, _ = w.Write(encoded)
 }
 
-func rewriteSourcePayloadJSON(body []byte, sourcePath, sourceID, sourceName, sourceType string) (string, error) {
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", err
+func validateOutputFilename(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return errors.New("invalid output filename")
 	}
-
-	source, _ := payload["source"].(map[string]any)
-	if source == nil {
-		source = map[string]any{}
-		payload["source"] = source
+	if strings.ContainsAny(name, "/\\\x00") || filepath.Base(name) != name {
+		return errors.New("invalid output filename")
 	}
-	source["id"] = sourceID
-	source["name"] = sourceName
-	source["path"] = sourcePath
-	source["type"] = sourceType
-
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	return string(encoded), nil
+	return nil
 }
 
 func (h *JobsHandler) Current(w http.ResponseWriter, r *http.Request) {
@@ -283,50 +261,34 @@ func (h *JobsHandler) Current(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Tasks == nil {
-		http.Error(w, "jobs service is not configured", http.StatusInternalServerError)
+		apierror.Write(w, http.StatusInternalServerError, "jobs_not_configured", "jobs service is not configured")
 		return
 	}
 
-	task, err := h.Tasks.Current()
-	if err != nil {
-		if errors.Is(err, remux.ErrTaskNotFound) {
-			http.Error(w, "task not found", http.StatusNotFound)
+	logOffset := 0
+	if rawOffset := strings.TrimSpace(r.URL.Query().Get("logOffset")); rawOffset != "" {
+		parsed, err := strconv.Atoi(rawOffset)
+		if err != nil || parsed < 0 {
+			apierror.Write(w, http.StatusBadRequest, "invalid_log_offset", "invalid log offset")
 			return
 		}
-		http.Error(w, "failed to load current task", http.StatusInternalServerError)
+		logOffset = parsed
+	}
+	logJobID := strings.TrimSpace(r.URL.Query().Get("logJobId"))
+
+	snapshot, err := h.Tasks.CurrentSnapshot(logJobID, logOffset)
+	if err != nil {
+		apierror.Write(w, http.StatusInternalServerError, "current_job_failed", "failed to load current task")
 		return
 	}
 
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		apierror.Write(w, http.StatusInternalServerError, "encode_failed", "failed to encode response")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(task); err != nil {
-		http.Error(w, "failed to encode response", http.StatusInternalServerError)
-	}
-}
-
-func (h *JobsHandler) CurrentLog(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	if h.Tasks == nil {
-		http.Error(w, "jobs service is not configured", http.StatusInternalServerError)
-		return
-	}
-
-	logText, err := h.Tasks.CurrentLog()
-	if err != nil {
-		if errors.Is(err, remux.ErrTaskNotFound) {
-			http.Error(w, "task not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, "failed to load current task log", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	if _, err := w.Write([]byte(logText)); err != nil {
-		http.Error(w, "failed to write response", http.StatusInternalServerError)
-	}
+	_, _ = w.Write(encoded)
 }
 
 func (h *JobsHandler) StopCurrent(w http.ResponseWriter, r *http.Request) {
@@ -335,16 +297,16 @@ func (h *JobsHandler) StopCurrent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Tasks == nil {
-		http.Error(w, "jobs service is not configured", http.StatusInternalServerError)
+		apierror.Write(w, http.StatusInternalServerError, "jobs_not_configured", "jobs service is not configured")
 		return
 	}
 
 	if err := h.Tasks.StopCurrent(); err != nil {
 		if errors.Is(err, remux.ErrTaskNotFound) {
-			http.Error(w, "task not found", http.StatusNotFound)
+			apierror.Write(w, http.StatusNotFound, "task_not_found", "task not found")
 			return
 		}
-		http.Error(w, "failed to stop current task", http.StatusInternalServerError)
+		apierror.Write(w, http.StatusInternalServerError, "stop_job_failed", "failed to stop current task")
 		return
 	}
 

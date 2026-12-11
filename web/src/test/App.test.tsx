@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
-import { localeStorageKey, tokenStorageKey } from '../i18n';
+import { localeStorageKey } from '../i18n';
 import { workflowStorageKey } from '../workflowState';
 
 const source = {
@@ -27,13 +27,13 @@ const draft = {
   video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
   audio: [{ id: 'A1', sourceIndex: 0, name: 'English', language: 'eng', selected: true, default: true }],
   subtitles: [{ id: 'S1', sourceIndex: 0, name: 'English', language: 'eng', selected: true, default: true }],
-  makemkv: {
-    playlistName: '00800.MPLS',
-    titleId: 0,
-  },
 };
 
+const expectedDefaultFilename = 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio.mkv';
+
 type BackendState = {
+  authenticated?: boolean;
+  outputDir?: string;
   currentJob: Record<string, unknown> | null;
   currentLog: string;
   submitStatus?: number;
@@ -46,51 +46,56 @@ type BackendState = {
 function installFetchMock(state: BackendState) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    const pathname = new URL(url, 'http://localhost').pathname;
     const method = init?.method || 'GET';
 
-    if (url.endsWith('/api/login') && method === 'POST') {
-      return new Response(JSON.stringify({ ok: true }), {
+    if (pathname === '/api/session' && method === 'GET') {
+      if (state.authenticated) {
+        return new Response(
+          JSON.stringify({ authenticated: true, outputDir: state.outputDir || '/remux' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ authenticated: false }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    if (url.endsWith('/api/sources/scan') && method === 'POST') {
+    if (pathname === '/api/login' && method === 'POST') {
+      state.authenticated = true;
+      return new Response(
+        JSON.stringify({ authenticated: true, outputDir: state.outputDir || '/remux' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (pathname === '/api/sources' && method === 'GET') {
       return new Response(JSON.stringify([source]), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    if (url.endsWith('/api/sources/disc-1/resolve') && method === 'POST') {
+    if (pathname === '/api/sources/resolve' && method === 'POST') {
       return new Response(
-        JSON.stringify({ ...draft, playlistName: '00800.MPLS', bdinfo: parsedBDInfo }),
-        {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }
+        JSON.stringify({
+          draft: { ...draft, sourceId: source.id, playlistName: '00800.MPLS' },
+          bdinfo: parsedBDInfo,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
-    if (url.endsWith('/api/drafts/preview-filename') && method === 'POST') {
-      return new Response(JSON.stringify({ filename: 'Nightcrawler - 2160p.mkv' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (pathname === '/api/jobs/current' && method === 'GET') {
+      const logChunk = state.currentJob ? state.currentLog : '';
+      return new Response(
+        JSON.stringify({
+          job: state.currentJob,
+          logChunk,
+          nextLogOffset: logChunk.length,
+          logReset: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
     }
-    if (url.endsWith('/api/jobs/current') && method === 'GET') {
-      if (!state.currentJob) {
-        return new Response('', { status: 404 });
-      }
-      return new Response(JSON.stringify(state.currentJob), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-    if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-      if (!state.currentJob) {
-        return new Response('', { status: 404 });
-      }
-      return new Response(state.currentLog, { status: 200 });
-    }
-    if (url.endsWith('/api/jobs') && method === 'POST') {
+    if (pathname === '/api/jobs' && method === 'POST') {
       if (state.submitDelay) {
         await state.submitDelay;
       }
@@ -104,9 +109,12 @@ function installFetchMock(state: BackendState) {
         state.currentLog = state.submittedLog;
       }
       return new Response(JSON.stringify(state.currentJob), {
-        status: 200,
+        status: 202,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    if (pathname === '/api/jobs/current/stop' && method === 'POST') {
+      return new Response('', { status: 202 });
     }
     return new Response('', { status: 500 });
   });
@@ -115,19 +123,30 @@ function installFetchMock(state: BackendState) {
   return fetchMock;
 }
 
-function installUnauthorizedFetchMock() {
+function installUnauthorizedAfterSessionFetchMock() {
+  let authenticated = true;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
+    const pathname = new URL(String(input), 'http://localhost').pathname;
     const method = init?.method || 'GET';
 
-    if (url.endsWith('/api/login') && method === 'POST') {
-      return new Response(JSON.stringify({ ok: true }), {
+    if (pathname === '/api/session' && method === 'GET') {
+      return new Response(JSON.stringify({ authenticated, outputDir: '/remux' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (pathname === '/api/login' && method === 'POST') {
+      authenticated = true;
+      return new Response(JSON.stringify({ authenticated: true, outputDir: '/remux' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
-    return new Response('', { status: 401 });
+    return new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'unauthorized' } }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
   });
 
   vi.stubGlobal('fetch', fetchMock);
@@ -135,7 +154,7 @@ function installUnauthorizedFetchMock() {
 }
 
 async function goToReviewStep() {
-  fireEvent.change(screen.getByLabelText(/密码/i), { target: { value: 'secret' } });
+  fireEvent.change(await screen.findByLabelText(/密码/i), { target: { value: 'secret' } });
   fireEvent.click(screen.getByRole('button', { name: /继续/i }));
   await screen.findByRole('heading', { name: /扫描片源/i });
 
@@ -158,7 +177,7 @@ async function goToReviewStep() {
 }
 
 async function goToBDInfoStep() {
-  fireEvent.change(screen.getByLabelText(/密码/i), { target: { value: 'secret' } });
+  fireEvent.change(await screen.findByLabelText(/密码/i), { target: { value: 'secret' } });
   fireEvent.click(screen.getByRole('button', { name: /继续/i }));
   await screen.findByRole('heading', { name: /扫描片源/i });
 
@@ -179,29 +198,35 @@ afterEach(() => {
 });
 
 describe('App', () => {
-  it('renders the application shell title', () => {
+  it('renders the application shell title after session check', async () => {
     installFetchMock({ currentJob: null, currentLog: '' });
     render(<App />);
-    expect(screen.getByRole('heading', { name: /登录/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /登录/i })).toBeInTheDocument();
     expect(document.querySelector('.admin-shell')).toBeNull();
   });
 
-  it('shows ISO entries from the real scan flow', async () => {
+  it('shows ISO entries from the real scan flow via GET /api/sources', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/login') && method === 'POST') {
-        return new Response(JSON.stringify({ ok: true }), {
+      if (pathname === '/api/session' && method === 'GET') {
+        return new Response(JSON.stringify({ authenticated: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.endsWith('/api/sources/scan') && method === 'POST') {
+      if (pathname === '/api/login' && method === 'POST') {
+        return new Response(JSON.stringify({ authenticated: true, outputDir: '/remux' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (pathname === '/api/sources' && method === 'GET') {
         return new Response(
           JSON.stringify([
             {
-              id: 'iso-1',
+              id: 'Nightcrawler.iso',
               name: 'Nightcrawler ISO',
               path: '/bd_input/Nightcrawler.iso',
               type: 'iso',
@@ -209,23 +234,21 @@ describe('App', () => {
               modifiedAt: '2026-03-29T12:00:00Z',
             },
           ]),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url.endsWith('/api/jobs/current') && method === 'GET') return new Response('', { status: 404 });
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') return new Response('', { status: 404 });
-      return new Response(JSON.stringify([]), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      if (pathname === '/api/jobs/current' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ job: null, logChunk: '', nextLogOffset: 0, logReset: true }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 500 });
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
 
-    fireEvent.change(screen.getByLabelText(/密码/i), { target: { value: 'secret' } });
+    fireEvent.change(await screen.findByLabelText(/密码/i), { target: { value: 'secret' } });
     fireEvent.click(screen.getByRole('button', { name: /继续/i }));
     await screen.findByRole('heading', { name: /扫描片源/i });
 
@@ -235,7 +258,7 @@ describe('App', () => {
     expect(document.querySelector('.source-card-badge')?.textContent).toBe('ISO 文件');
   });
 
-  it('resolves bdinfo in a single resolve request without calling /api/bdinfo/parse', async () => {
+  it('resolves bdinfo via POST /api/sources/resolve without calling /api/bdinfo/parse', async () => {
     const fetchMock = installFetchMock({ currentJob: null, currentLog: '' });
     render(<App />);
 
@@ -251,7 +274,7 @@ describe('App', () => {
       String(input).includes('/api/bdinfo/parse')
     );
     const resolveCalls = fetchMock.mock.calls.filter(([input]) =>
-      String(input).endsWith('/api/sources/disc-1/resolve')
+      String(input).endsWith('/api/sources/resolve')
     );
     expect(bdinfoParseCalls).toHaveLength(0);
     expect(resolveCalls).toHaveLength(1);
@@ -262,30 +285,68 @@ describe('App', () => {
     });
   });
 
-  it('shows the backend parse error on the bdinfo page', async () => {
+  it('updates live filename preview immediately on editor edits without HTTP calls', async () => {
+    const fetchMock = installFetchMock({ currentJob: null, currentLog: '' });
+    render(<App />);
+
+    await goToBDInfoStep();
+    fireEvent.change(screen.getByPlaceholderText(/paste full bdinfo text here/i), {
+      target: { value: 'PLAYLIST REPORT' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /parse bdinfo and continue/i }));
+    await screen.findByRole('heading', { name: /track editor/i });
+
+    const callsBeforeEdit = fetchMock.mock.calls.length;
+    fireEvent.change(screen.getByLabelText(/^title$/i), {
+      target: { value: 'Edited Title' },
+    });
+
+    expect(
+      screen.getAllByText('Edited Title - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio.mkv').length
+    ).toBeGreaterThan(0);
+    expect(screen.getByLabelText(/output filename/i)).toHaveValue(
+      'Edited Title - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio.mkv'
+    );
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeEdit);
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).includes('/api/drafts/preview-filename'))
+    ).toBe(false);
+  });
+
+  it('shows the backend JSON parse error on the bdinfo page', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/login') && method === 'POST') {
-        return new Response(JSON.stringify({ ok: true }), {
+      if (pathname === '/api/session' && method === 'GET') {
+        return new Response(JSON.stringify({ authenticated: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.endsWith('/api/sources/scan') && method === 'POST') {
+      if (pathname === '/api/login' && method === 'POST') {
+        return new Response(JSON.stringify({ authenticated: true, outputDir: '/remux' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (pathname === '/api/sources' && method === 'GET') {
         return new Response(JSON.stringify([source]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.endsWith('/api/jobs/current') && method === 'GET') return new Response('', { status: 404 });
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') return new Response('', { status: 404 });
-      if (url.endsWith('/api/sources/disc-1/resolve') && method === 'POST') {
-        return new Response('missing playlist name\n', {
-          status: 400,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-        });
+      if (pathname === '/api/jobs/current' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ job: null, logChunk: '', nextLogOffset: 0, logReset: true }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (pathname === '/api/sources/resolve' && method === 'POST') {
+        return new Response(
+          JSON.stringify({ error: { code: 'invalid_bdinfo', message: 'missing playlist name' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
       }
       return new Response('', { status: 500 });
     });
@@ -299,33 +360,44 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: /parse bdinfo and continue/i }));
 
     expect(await screen.findByText('missing playlist name')).toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/bdinfo/parse'))).toBe(false);
   });
 
   it('shows the backend resolve error on the bdinfo page', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/login') && method === 'POST') {
-        return new Response(JSON.stringify({ ok: true }), {
+      if (pathname === '/api/session' && method === 'GET') {
+        return new Response(JSON.stringify({ authenticated: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.endsWith('/api/sources/scan') && method === 'POST') {
+      if (pathname === '/api/login' && method === 'POST') {
+        return new Response(JSON.stringify({ authenticated: true, outputDir: '/remux' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (pathname === '/api/sources' && method === 'GET') {
         return new Response(JSON.stringify([source]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.endsWith('/api/jobs/current') && method === 'GET') return new Response('', { status: 404 });
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') return new Response('', { status: 404 });
-      if (url.endsWith('/api/sources/disc-1/resolve') && method === 'POST') {
-        return new Response('playlist does not exist in selected source\n', {
-          status: 400,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-        });
+      if (pathname === '/api/jobs/current' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ job: null, logChunk: '', nextLogOffset: 0, logReset: true }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (pathname === '/api/sources/resolve' && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            error: { code: 'playlist_not_found', message: 'playlist does not exist in selected source' },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
       }
       return new Response('', { status: 500 });
     });
@@ -339,26 +411,25 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: /parse bdinfo and continue/i }));
 
     expect(await screen.findByText('playlist does not exist in selected source')).toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/bdinfo/parse'))).toBe(false);
   });
 
   it('defaults to Chinese and persists the selected locale', async () => {
     installFetchMock({ currentJob: null, currentLog: '' });
     render(<App />);
 
-    expect(screen.getByRole('heading', { name: /登录/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /登录/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /中文 \/ EN/i }));
 
     expect(await screen.findByRole('heading', { name: /Login/i })).toBeInTheDocument();
     expect(window.localStorage.getItem(localeStorageKey)).toBe('en');
   });
 
-  it('restores the saved locale from localStorage on load', () => {
+  it('restores the saved locale from localStorage on load', async () => {
     window.localStorage.setItem(localeStorageKey, 'en');
     installFetchMock({ currentJob: null, currentLog: '' });
     render(<App />);
 
-    expect(screen.getByRole('heading', { name: /Login/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /Login/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /continue/i })).toBeInTheDocument();
   });
 
@@ -366,7 +437,7 @@ describe('App', () => {
     installFetchMock({ currentJob: null, currentLog: '' });
     const view = render(<App />);
 
-    expect(screen.getByRole('heading', { name: /登录/i }).closest('.login-screen')).not.toBeNull();
+    expect((await screen.findByRole('heading', { name: /登录/i })).closest('.login-screen')).not.toBeNull();
     expect(screen.getByRole('button', { name: /中文 \/ EN/i })).toBeInTheDocument();
     expect(document.querySelector('.admin-shell')).toBeNull();
 
@@ -380,14 +451,14 @@ describe('App', () => {
     view.unmount();
   });
 
-  it('keeps the login session after a page refresh', async () => {
-    installFetchMock({ currentJob: null, currentLog: '' });
+  it('keeps the login session after a page refresh when /api/session reports authenticated', async () => {
+    const state: BackendState = { currentJob: null, currentLog: '' };
+    installFetchMock(state);
     const view = render(<App />);
 
-    fireEvent.change(screen.getByLabelText(/密码/i), { target: { value: 'secret' } });
+    fireEvent.change(await screen.findByLabelText(/密码/i), { target: { value: 'secret' } });
     fireEvent.click(screen.getByRole('button', { name: /继续/i }));
     await screen.findByRole('heading', { name: /扫描片源/i });
-    expect(window.localStorage.getItem(tokenStorageKey)).toBe('session');
 
     view.unmount();
     render(<App />);
@@ -396,13 +467,76 @@ describe('App', () => {
     expect(screen.queryByRole('heading', { name: /登录/i })).not.toBeInTheDocument();
   });
 
+  it('clears stale workflow and shows login when /api/session reports expired session', async () => {
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'review',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo,
+        draft,
+        filenamePreview: expectedDefaultFilename,
+        outputFilename: expectedDefaultFilename,
+        filenameEdited: false,
+      })
+    );
+    const fetchMock = installFetchMock({ authenticated: false, currentJob: null, currentLog: '' });
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: /登录/i })).toBeInTheDocument();
+    expect(window.localStorage.getItem(workflowStorageKey)).toBeNull();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/jobs/current'))).toBe(false);
+  });
+
+  it('restores review step after refresh with valid session without calling /api/jobs/current/log', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'review',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo,
+        draft,
+        filenamePreview: expectedDefaultFilename,
+        outputFilename: expectedDefaultFilename,
+        filenameEdited: false,
+        currentJobId: 'job-123',
+      })
+    );
+    const fetchMock = installFetchMock({
+      authenticated: true,
+      currentJob: {
+        id: 'job-123',
+        sourceName: 'Nightcrawler Disc',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
+        playlistName: '00800.MPLS',
+        createdAt: '2026-03-29T12:00:00Z',
+        status: 'running',
+      },
+      currentLog: '[2026-03-29T12:00:00Z] remux started',
+    });
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: /^review$/i, level: 2 })).toBeInTheDocument();
+    expect(await screen.findByText(/current remux/i)).toBeInTheDocument();
+    expect(await screen.findByText(/remux started/i)).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/jobs/current/log'))).toBe(
+      false
+    );
+  });
+
   it('stays on the review step after a refresh when a remux is already running', async () => {
     installFetchMock({
       currentJob: {
         id: 'job-123',
         sourceName: 'Nightcrawler Disc',
-        outputName: 'Nightcrawler - 2160p.mkv',
-        outputPath: '/remux/Nightcrawler - 2160p.mkv',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
         playlistName: '00800.MPLS',
         createdAt: '2026-03-29T12:00:00Z',
         status: 'running',
@@ -433,7 +567,6 @@ describe('App', () => {
   });
 
   it('logs out and clears local state when a protected request returns 401', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(
       workflowStorageKey,
       JSON.stringify({
@@ -443,16 +576,15 @@ describe('App', () => {
         bdinfoText: 'PLAYLIST REPORT',
         parsedBDInfo,
         draft,
-        filenamePreview: 'Nightcrawler - 2160p.mkv',
-        outputFilename: 'Nightcrawler - 2160p.mkv',
+        filenamePreview: expectedDefaultFilename,
+        outputFilename: expectedDefaultFilename,
         filenameEdited: false,
       })
     );
-    installUnauthorizedFetchMock();
+    installUnauthorizedAfterSessionFetchMock();
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: /登录/i })).toBeInTheDocument();
-    expect(window.localStorage.getItem(tokenStorageKey)).toBeNull();
     expect(window.localStorage.getItem(workflowStorageKey)).toBeNull();
   });
 
@@ -461,7 +593,6 @@ describe('App', () => {
     const submitDelay = new Promise<void>((resolve) => {
       releaseSubmit = resolve;
     });
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -472,19 +603,20 @@ describe('App', () => {
         bdinfoText: 'PLAYLIST REPORT',
         parsedBDInfo,
         draft,
-        filenamePreview: 'Nightcrawler - 2160p.mkv',
-        outputFilename: 'Nightcrawler - 2160p.mkv',
+        filenamePreview: expectedDefaultFilename,
+        outputFilename: expectedDefaultFilename,
         filenameEdited: false,
         currentJobId: 'job-old',
-      }),
+      })
     );
 
     installFetchMock({
+      authenticated: true,
       currentJob: {
         id: 'job-old',
         sourceName: 'Nightcrawler Disc',
-        outputName: 'Nightcrawler - 2160p.mkv',
-        outputPath: '/remux/Nightcrawler - 2160p.mkv',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
         playlistName: '00800.MPLS',
         createdAt: '2026-03-29T12:00:00Z',
         status: 'succeeded',
@@ -493,8 +625,8 @@ describe('App', () => {
       submittedJob: {
         id: 'job-new',
         sourceName: 'Nightcrawler Disc',
-        outputName: 'Nightcrawler - 2160p.mkv',
-        outputPath: '/remux/Nightcrawler - 2160p.mkv',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
         playlistName: '00800.MPLS',
         createdAt: '2026-03-30T12:00:00Z',
         status: 'running',
@@ -514,11 +646,14 @@ describe('App', () => {
       expect(screen.queryByText(/current remux/i)).not.toBeInTheDocument();
     });
 
-    releaseSubmit();
+    await act(async () => {
+      releaseSubmit();
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/current remux/i)).toBeInTheDocument();
   });
 
   it('does not show a previous completed remux in a restored second workflow', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -532,9 +667,10 @@ describe('App', () => {
         filenamePreview: 'Nightcrawler Second - 2160p.mkv',
         outputFilename: 'Nightcrawler Second - 2160p.mkv',
         filenameEdited: true,
-      }),
+      })
     );
     const fetchMock = installFetchMock({
+      authenticated: true,
       currentJob: {
         id: 'job-old',
         sourceName: 'Nightcrawler Disc',
@@ -553,13 +689,13 @@ describe('App', () => {
     await waitFor(() => {
       expect(
         fetchMock.mock.calls.filter(([input]) =>
-          String(input).endsWith('/api/jobs/current/log'),
-        ),
-      ).toHaveLength(2);
+          new URL(String(input), 'http://localhost').pathname === '/api/jobs/current'
+        )
+      ).toHaveLength(1);
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    expect(
+      fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/jobs/current/log'))
+    ).toHaveLength(0);
 
     fireEvent.click(screen.getByRole('button', { name: /continue to review/i }));
     expect(await screen.findByRole('heading', { name: /^review$/i, level: 2 })).toBeInTheDocument();
@@ -572,8 +708,8 @@ describe('App', () => {
     const terminalJob = {
       id: 'job-999',
       sourceName: 'Nightcrawler Disc',
-      outputName: 'Nightcrawler - 2160p.mkv',
-      outputPath: '/remux/Nightcrawler - 2160p.mkv',
+      outputName: expectedDefaultFilename,
+      outputPath: `/remux/${expectedDefaultFilename}`,
       playlistName: '00800.MPLS',
       createdAt: '2026-03-29T12:00:00Z',
       status: 'succeeded',
@@ -582,7 +718,7 @@ describe('App', () => {
       currentJob: null,
       currentLog: '[2026-03-29T12:00:01Z] remux completed',
       submittedJob: terminalJob,
-      submitStatus: 200,
+      submitStatus: 202,
       submitMessage: '',
     });
     render(<App />);
@@ -600,19 +736,19 @@ describe('App', () => {
     const terminalJob = {
       id: 'job-999',
       sourceName: 'Nightcrawler Disc',
-      outputName: 'Nightcrawler - 2160p.mkv',
-      outputPath: '/remux/Nightcrawler - 2160p.mkv',
+      outputName: expectedDefaultFilename,
+      outputPath: `/remux/${expectedDefaultFilename}`,
       playlistName: '00003.MPLS',
       createdAt: '2026-03-30T00:00:00Z',
       status: 'succeeded',
       progressPercent: 100,
-      commandPreview: 'mkvmerge\n  --output\n  /remux/Nightcrawler - 2160p.mkv',
+      commandPreview: 'makemkvcon guiserver A0001+std\n  --output\n  /remux/Nightcrawler - 2160p.mkv',
     };
     installFetchMock({
       currentJob: null,
       currentLog: '[2026-03-30T00:00:01Z] Progress: 100%\n[2026-03-30T00:00:02Z] completed',
       submittedJob: terminalJob,
-      submitStatus: 200,
+      submitStatus: 202,
       submitMessage: '',
     });
     render(<App />);
@@ -623,7 +759,7 @@ describe('App', () => {
     await screen.findByText(/current remux/i);
     expect(await screen.findByText('100%')).toBeInTheDocument();
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
-    expect(screen.getByText(/mkvmerge/i)).toBeInTheDocument();
+    expect(screen.getByText(/makemkvcon guiserver/i)).toBeInTheDocument();
     expect(screen.getByText(/--output/i)).toBeInTheDocument();
   });
 
@@ -632,8 +768,8 @@ describe('App', () => {
       currentJob: {
         id: 'job-123',
         sourceName: 'Nightcrawler Disc',
-        outputName: 'Nightcrawler - 2160p.mkv',
-        outputPath: '/remux/Nightcrawler - 2160p.mkv',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
         playlistName: '00800.MPLS',
         createdAt: '2026-03-29T12:00:00Z',
         status: 'running',
@@ -654,13 +790,13 @@ describe('App', () => {
       currentJob: {
         id: 'job-123',
         sourceName: 'Nightcrawler Disc',
-        outputName: 'Nightcrawler - 2160p.mkv',
-        outputPath: '/remux/Nightcrawler - 2160p.mkv',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
         playlistName: '00800.MPLS',
         createdAt: '2026-03-29T12:00:00Z',
         status: 'running',
         progressPercent: 7,
-        commandPreview: 'mkvmerge\n  --output\n  /remux/Nightcrawler - 2160p.mkv',
+        commandPreview: 'makemkvcon guiserver A0001+std\n  --output\n  /remux/Nightcrawler - 2160p.mkv',
       },
       currentLog: '[2026-03-29T12:00:00Z] remux started',
     });
@@ -671,7 +807,7 @@ describe('App', () => {
     await screen.findByText(/current remux/i);
     expect(await screen.findByText('7%')).toBeInTheDocument();
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '7');
-    expect(screen.getByText(/mkvmerge/i)).toBeInTheDocument();
+    expect(screen.getByText(/makemkvcon guiserver/i)).toBeInTheDocument();
     expect(screen.getByText(/--output/i)).toBeInTheDocument();
   });
 
@@ -680,8 +816,8 @@ describe('App', () => {
       currentJob: {
         id: 'job-999',
         sourceName: 'Nightcrawler Disc',
-        outputName: 'Nightcrawler - 2160p.mkv',
-        outputPath: '/remux/Nightcrawler - 2160p.mkv',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
         playlistName: '00800.MPLS',
         createdAt: '2026-03-29T12:00:00Z',
         status: 'succeeded',
@@ -705,8 +841,8 @@ describe('App', () => {
       currentJob: {
         id: 'job-999',
         sourceName: 'Nightcrawler Disc',
-        outputName: 'Nightcrawler - 2160p.mkv',
-        outputPath: '/remux/Nightcrawler - 2160p.mkv',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
         playlistName: '00800.MPLS',
         createdAt: '2026-03-29T12:00:00Z',
         status: 'succeeded',
@@ -750,6 +886,6 @@ describe('App', () => {
     expect(document.querySelectorAll('.workflow-summary-row .summary-value.summary-value-clamp')).toHaveLength(2);
     expect(summaryValues.some((node) => node.getAttribute('title') === 'Nightcrawler Disc')).toBe(true);
     expect(summaryValues.some((node) => node.getAttribute('title') === '00800.MPLS')).toBe(true);
-    expect(summaryValues.some((node) => node.getAttribute('title') === 'Nightcrawler - 2160p.mkv')).toBe(true);
+    expect(summaryValues.some((node) => node.getAttribute('title') === expectedDefaultFilename)).toBe(true);
   });
 });

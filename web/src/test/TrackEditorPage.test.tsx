@@ -30,10 +30,6 @@ function createDraft() {
       { id: 'S1', sourceIndex: 0, name: 'English PGS', language: 'eng', selected: true, default: true },
       { id: 'S2', sourceIndex: 1, name: 'Signs', language: 'eng', selected: true, default: false },
     ],
-    makemkv: {
-      playlistName: '00800.MPLS',
-      titleId: 0,
-    },
   };
 }
 

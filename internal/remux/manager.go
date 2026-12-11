@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
 )
@@ -30,14 +31,20 @@ type Task struct {
 }
 
 type StartRequest struct {
-	SourceID              string
-	SourceType            string
-	SourceLeaseGeneration uint64
-	SourceName            string
-	OutputName            string
-	OutputPath            string
-	PlaylistName          string
-	PayloadJSON           string
+	SourceID     string
+	SourceType   string
+	SourceName   string
+	OutputName   string
+	OutputPath   string
+	PlaylistName string
+	Draft        *Draft
+}
+
+type CurrentSnapshot struct {
+	Job           *Task  `json:"job"`
+	LogChunk      string `json:"logChunk"`
+	NextLogOffset int    `json:"nextLogOffset"`
+	LogReset      bool   `json:"logReset"`
 }
 
 type taskState struct {
@@ -207,6 +214,50 @@ func (m *Manager) CurrentLog() (string, error) {
 		return m.latest.log, nil
 	}
 	return "", ErrTaskNotFound
+}
+
+func (m *Manager) CurrentSnapshot(logJobID string, logOffset int) (CurrentSnapshot, error) {
+	if m == nil {
+		return CurrentSnapshot{}, ErrTaskNotFound
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	state := m.current
+	if state == nil {
+		state = m.latest
+	}
+	if state == nil {
+		return CurrentSnapshot{
+			Job:           nil,
+			LogChunk:      "",
+			NextLogOffset: 0,
+			LogReset:      true,
+		}, nil
+	}
+
+	taskCopy := state.task
+	fullLog := state.log
+	totalLen := len(fullLog)
+	offset := logOffset
+	reset := false
+
+	if offset <= 0 || (logJobID != "" && logJobID != taskCopy.ID) || offset > totalLen {
+		offset = 0
+		reset = true
+	} else {
+		for offset > 0 && offset < totalLen && !utf8.RuneStart(fullLog[offset]) {
+			offset--
+		}
+	}
+
+	return CurrentSnapshot{
+		Job:           &taskCopy,
+		LogChunk:      fullLog[offset:],
+		NextLogOffset: totalLen,
+		LogReset:      reset,
+	}, nil
 }
 
 func (m *Manager) execute(ctx context.Context, state *taskState, req StartRequest) {

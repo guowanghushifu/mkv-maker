@@ -10,7 +10,11 @@ import { useRemuxWorkflow } from './useRemuxWorkflow';
 function App() {
   const workflow = useRemuxWorkflow();
 
-  if (workflow.step === 'login') {
+  if (workflow.authStatus === 'checking') {
+    return <div className="login-state" aria-busy="true" />;
+  }
+
+  if (workflow.currentStep === 'login') {
     return (
       <div className="login-state">
         <div className="login-state-actions">

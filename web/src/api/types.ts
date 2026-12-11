@@ -9,6 +9,11 @@ export type SourceEntry = {
   modifiedAt: string;
 };
 
+export type SessionInfo = {
+  authenticated: boolean;
+  outputDir?: string;
+};
+
 export type ParsedBDInfo = {
   playlistName: string;
   discTitle?: string;
@@ -36,11 +41,6 @@ export type DraftTrack = {
   forced?: boolean;
 };
 
-export type MakeMKVCache = {
-  playlistName: string;
-  titleId: number;
-};
-
 export type Draft = {
   title?: string;
   sourceId?: string;
@@ -50,7 +50,16 @@ export type Draft = {
   video: DraftVideo;
   audio: DraftTrack[];
   subtitles: DraftTrack[];
-  makemkv?: MakeMKVCache;
+};
+
+export type CreateJobRequest = {
+  sourceId: string;
+  playlistName: string;
+  outputFilename: string;
+  title: string;
+  video: DraftVideo;
+  audio: DraftTrack[];
+  subtitles: DraftTrack[];
 };
 
 export type JobStatus = 'running' | 'succeeded' | 'failed';
@@ -66,4 +75,11 @@ export type Job = {
   progressPercent?: number;
   commandPreview?: string;
   message?: string;
+};
+
+export type CurrentJobSnapshot = {
+  job: Job | null;
+  logChunk: string;
+  nextLogOffset: number;
+  logReset: boolean;
 };

@@ -21,7 +21,6 @@ import (
 
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
 	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
-	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
 
 const (
@@ -820,14 +819,6 @@ func TestMakeMKVPlaylistInspectorFiltersCoreAudioForcedSubtitlesAndMapsInspectio
 	}
 	if !reflect.DeepEqual(inspection.Subtitles, wantSubtitles) {
 		t.Fatalf("Subtitles mismatch:\ngot:  %+v\nwant: %+v", inspection.Subtitles, wantSubtitles)
-	}
-
-	wantCache := remux.MakeMKVTitleCache{
-		PlaylistName: "00801.MPLS",
-		TitleID:      4,
-	}
-	if !reflect.DeepEqual(inspection.Cache, wantCache) {
-		t.Fatalf("Cache mismatch:\ngot:  %+v\nwant: %+v", inspection.Cache, wantCache)
 	}
 }
 

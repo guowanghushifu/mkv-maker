@@ -1,65 +1,39 @@
 package remux
 
 type Draft struct {
-	Title             string
-	SourcePath        string
-	MakeMKVSourcePath string
-	Playlist          string
-	OutputPath        string
-	EnableDV          bool
-	Video             VideoTrack
-	Audio             []AudioTrack
-	Subtitles         []SubtitleTrack
-	MakeMKV           MakeMKVTitleCache
-}
-
-type MakeMKVTitleCache struct {
-	PlaylistName string `json:"playlistName"`
-	TitleID      int    `json:"titleId"`
+	Title             string          `json:"title"`
+	SourcePath        string          `json:"sourcePath,omitempty"`
+	MakeMKVSourcePath string          `json:"makemkvSourcePath,omitempty"`
+	Playlist          string          `json:"playlistName"`
+	OutputPath        string          `json:"outputPath,omitempty"`
+	Video             VideoTrack      `json:"video"`
+	Audio             []AudioTrack    `json:"audio"`
+	Subtitles         []SubtitleTrack `json:"subtitles"`
 }
 
 type VideoTrack struct {
-	Name       string
-	Resolution string
-	Codec      string
-	HDRType    string
+	Name       string `json:"name"`
+	Resolution string `json:"resolution"`
+	Codec      string `json:"codec"`
+	HDRType    string `json:"hdrType,omitempty"`
 }
 
 type AudioTrack struct {
-	ID          string
-	SourceIndex int
-	Name        string
-	Language    string
-	CodecLabel  string
-	Default     bool
-	Selected    bool
+	ID          string `json:"id"`
+	SourceIndex int    `json:"sourceIndex"`
+	Name        string `json:"name"`
+	Language    string `json:"language"`
+	CodecLabel  string `json:"codecLabel,omitempty"`
+	Default     bool   `json:"default"`
+	Selected    bool   `json:"selected"`
 }
 
 type SubtitleTrack struct {
-	ID          string
-	SourceIndex int
-	Name        string
-	Language    string
-	Default     bool
-	Selected    bool
-	Forced      bool
-}
-
-func (d Draft) DefaultSelectedAudio() (AudioTrack, bool) {
-	for _, track := range d.Audio {
-		if track.Selected && track.Default {
-			return track, true
-		}
-	}
-	for _, track := range d.Audio {
-		if track.Selected {
-			return track, true
-		}
-	}
-	for _, track := range d.Audio {
-		if track.Default {
-			return track, true
-		}
-	}
-	return AudioTrack{}, false
+	ID          string `json:"id"`
+	SourceIndex int    `json:"sourceIndex"`
+	Name        string `json:"name"`
+	Language    string `json:"language"`
+	Default     bool   `json:"default"`
+	Selected    bool   `json:"selected"`
+	Forced      bool   `json:"forced,omitempty"`
 }

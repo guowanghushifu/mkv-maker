@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"net/http"
+
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 )
 
 const SessionCookieName = "session_token"
@@ -14,23 +16,23 @@ func RequireAuth(auth TokenValidator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if auth == nil {
-				http.Error(w, "internal server error", http.StatusInternalServerError)
+				apierror.Write(w, http.StatusInternalServerError, "internal_error", "internal server error")
 				return
 			}
 
 			cookie, err := r.Cookie(SessionCookieName)
 			if err != nil {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				apierror.Write(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 				return
 			}
 
 			valid, err := auth.Valid(cookie.Value)
 			if err != nil {
-				http.Error(w, "internal server error", http.StatusInternalServerError)
+				apierror.Write(w, http.StatusInternalServerError, "internal_error", "internal server error")
 				return
 			}
 			if !valid {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				apierror.Write(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 				return
 			}
 			next.ServeHTTP(w, r)

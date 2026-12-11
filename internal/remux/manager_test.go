@@ -2,13 +2,13 @@ package remux
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 )
@@ -60,7 +60,7 @@ func TestManagerStartRejectsWhenJobAlreadyRunning(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   firstOut,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", firstOut),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", firstOut),
 	})
 	if err != nil {
 		t.Fatalf("first Start returned error: %v", err)
@@ -72,7 +72,7 @@ func TestManagerStartRejectsWhenJobAlreadyRunning(t *testing.T) {
 		OutputName:   "Second.mkv",
 		OutputPath:   secondOut,
 		PlaylistName: "00002.MPLS",
-		PayloadJSON:  validPayloadJSON("Second Disc", "/bd_input/Second", "00002.MPLS", secondOut),
+		Draft:        validTestDraft("/bd_input/Second", "00002.MPLS", secondOut),
 	})
 	if !errors.Is(err, ErrTaskAlreadyRunning) {
 		t.Fatalf("expected ErrTaskAlreadyRunning, got %v", err)
@@ -109,7 +109,7 @@ func TestManagerCurrentReturnsRunningAndLatestLog(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -155,7 +155,7 @@ func TestManagerSuccessTransitionKeepsLatestAndCompletionLog(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -199,7 +199,7 @@ func TestManagerFailureTransitionKeepsLatestAndFailureLog(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -254,7 +254,7 @@ func TestManagerCallsOnTaskFinishedHook(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler", "/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -293,7 +293,7 @@ func TestManagerCloseCancelsInFlightTask(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -336,7 +336,7 @@ func TestManagerCloseTreatsSignalKilledAsCanceled(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -387,7 +387,7 @@ func TestManagerStopCurrentCancelsRunningTask(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -437,7 +437,7 @@ func TestManagerStopCurrentRemovesTemporaryOutputAndKeepsFinalOutputPath(t *test
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   finalPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", finalPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", finalPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -484,7 +484,7 @@ func TestManagerCloseRemovesTemporaryOutputAndKeepsFinalOutputPath(t *testing.T)
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   finalPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", finalPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", finalPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -524,7 +524,7 @@ func TestManagerStopCurrentTreatsSignalKilledAsCanceled(t *testing.T) {
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -568,7 +568,7 @@ func TestManagerStopCurrentMarksTaskCanceledWhenStopWinsBeforeSuccessfulCompleti
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -628,7 +628,7 @@ func TestManagerStopCurrentMarksTaskCanceledWhenStopArrivesDuringSuccessFinaliza
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -675,7 +675,7 @@ func TestManagerSuccessTransitionSetsCommandPreviewAndHundredPercent(t *testing.
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00003.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler.iso", "00003.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler.iso", "00003.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -727,7 +727,7 @@ func TestManagerDirectProgressUpdatesTaskProgressPercentClampedAndMonotonic(t *t
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -780,7 +780,7 @@ func TestManagerDirectProgressRetainsLastPercentOnFailureAndIgnoresLateUpdates(t
 		OutputName:   "Nightcrawler.mkv",
 		OutputPath:   outputPath,
 		PlaylistName: "00800.MPLS",
-		PayloadJSON:  validPayloadJSON("Nightcrawler Disc", "/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
+		Draft:        validTestDraft("/bd_input/Nightcrawler.iso", "00800.MPLS", outputPath),
 	})
 	if err != nil {
 		t.Fatalf("Start returned error: %v", err)
@@ -805,6 +805,202 @@ func TestManagerDirectProgressRetainsLastPercentOnFailureAndIgnoresLateUpdates(t
 	}
 }
 
+func TestManagerCurrentSnapshotIdleReturnsNilJobAndReset(t *testing.T) {
+	manager := NewManager()
+	defer manager.Close()
+
+	snap, err := manager.CurrentSnapshot("", 0)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot returned error: %v", err)
+	}
+	if snap.Job != nil || snap.LogChunk != "" || snap.NextLogOffset != 0 || !snap.LogReset {
+		t.Fatalf("unexpected idle snapshot: %+v", snap)
+	}
+}
+
+func TestManagerCurrentSnapshotReturnsIncrementalLogChunks(t *testing.T) {
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	phase1 := make(chan struct{})
+	phase2 := make(chan struct{})
+	release := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		onOutput("line-1\n")
+		close(phase1)
+		<-phase2
+		onOutput("line-2\n")
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
+	defer manager.Close()
+
+	task, err := manager.Start(StartRequest{
+		SourceName:   "Nightcrawler Disc",
+		OutputName:   "Nightcrawler.mkv",
+		OutputPath:   outputPath,
+		PlaylistName: "00800.MPLS",
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+	})
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	<-phase1
+	snap1, err := manager.CurrentSnapshot("", 0)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot 1 returned error: %v", err)
+	}
+	if snap1.Job == nil || snap1.Job.ID != task.ID || !snap1.LogReset {
+		t.Fatalf("unexpected first snapshot: %+v", snap1)
+	}
+	if !strings.Contains(snap1.LogChunk, "line-1\n") {
+		t.Fatalf("expected first chunk to contain line-1, got %q", snap1.LogChunk)
+	}
+
+	close(phase2)
+	var snap2 CurrentSnapshot
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		snap2, err = manager.CurrentSnapshot(task.ID, snap1.NextLogOffset)
+		if err != nil {
+			t.Fatalf("CurrentSnapshot 2 returned error: %v", err)
+		}
+		if strings.Contains(snap2.LogChunk, "line-2\n") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if snap2.LogReset {
+		t.Fatalf("expected incremental snapshot without reset, got %+v", snap2)
+	}
+	if snap2.LogChunk != "line-2\n" {
+		t.Fatalf("expected incremental chunk %q, got %q", "line-2\n", snap2.LogChunk)
+	}
+	if snap2.NextLogOffset != snap1.NextLogOffset+len("line-2\n") {
+		t.Fatalf("expected NextLogOffset %d, got %d", snap1.NextLogOffset+len("line-2\n"), snap2.NextLogOffset)
+	}
+
+	close(release)
+	waitForTerminalTask(t, manager)
+}
+
+func TestManagerCurrentSnapshotReturnsFinalStatusAndLogAtomically(t *testing.T) {
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	manager := newDirectTestManager(func(_ context.Context, draft Draft, workDir string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		onOutput("muxing...\n")
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
+	defer manager.Close()
+
+	task, err := manager.Start(StartRequest{
+		SourceName:   "Nightcrawler Disc",
+		OutputName:   "Nightcrawler.mkv",
+		OutputPath:   outputPath,
+		PlaylistName: "00800.MPLS",
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+	})
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	waitForTerminalTask(t, manager)
+
+	snap, err := manager.CurrentSnapshot(task.ID, 0)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot returned error: %v", err)
+	}
+	if snap.Job == nil || snap.Job.Status != "succeeded" {
+		t.Fatalf("expected succeeded job in snapshot, got %+v", snap.Job)
+	}
+	if !strings.Contains(snap.LogChunk, "muxing...\n") || !strings.Contains(snap.LogChunk, "completed") {
+		t.Fatalf("expected atomic snapshot to contain output and completion log, got %q", snap.LogChunk)
+	}
+}
+
+func TestManagerCurrentSnapshotResetsWhenJobChangesOrOffsetOutOfBounds(t *testing.T) {
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	manager := newDirectTestManager(func(_ context.Context, draft Draft, workDir string, onOutput func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		onOutput("job-output\n")
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
+	defer manager.Close()
+
+	task, err := manager.Start(StartRequest{
+		SourceName:   "Nightcrawler Disc",
+		OutputName:   "Nightcrawler.mkv",
+		OutputPath:   outputPath,
+		PlaylistName: "00800.MPLS",
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+	})
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	waitForTerminalTask(t, manager)
+
+	fullSnap, err := manager.CurrentSnapshot(task.ID, 0)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot returned error: %v", err)
+	}
+
+	switchedSnap, err := manager.CurrentSnapshot("old-job-id", 10)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot switched job returned error: %v", err)
+	}
+	if !switchedSnap.LogReset || switchedSnap.LogChunk != fullSnap.LogChunk {
+		t.Fatalf("expected LogReset and full log on job mismatch, got %+v", switchedSnap)
+	}
+
+	oobSnap, err := manager.CurrentSnapshot(task.ID, fullSnap.NextLogOffset+100)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot oob returned error: %v", err)
+	}
+	if !oobSnap.LogReset || oobSnap.LogChunk != fullSnap.LogChunk {
+		t.Fatalf("expected LogReset and full log on out-of-bounds offset, got %+v", oobSnap)
+	}
+}
+
+func TestManagerCurrentSnapshotBacksUpMidRuneUTF8Offset(t *testing.T) {
+	manager := NewManager()
+	defer manager.Close()
+
+	state := &taskState{
+		task: Task{ID: "task-utf8", Status: "running"},
+		log:  "abc中文def",
+	}
+	manager.mu.Lock()
+	manager.current = state
+	manager.latest = state
+	manager.mu.Unlock()
+
+	// Byte index 4 is inside the 3-byte UTF-8 rune '中' (bytes 3, 4, 5).
+	snap, err := manager.CurrentSnapshot("task-utf8", 4)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot returned error: %v", err)
+	}
+	if snap.LogReset {
+		t.Fatalf("expected LogReset false, got true")
+	}
+	if !utf8.ValidString(snap.LogChunk) {
+		t.Fatalf("expected valid UTF-8 chunk, got %q", snap.LogChunk)
+	}
+	if snap.LogChunk != "中文def" {
+		t.Fatalf("expected chunk %q, got %q", "中文def", snap.LogChunk)
+	}
+}
+
 func waitForTerminalTask(t *testing.T, manager *Manager) Task {
 	t.Helper()
 
@@ -820,41 +1016,17 @@ func waitForTerminalTask(t *testing.T, manager *Manager) Task {
 	return Task{}
 }
 
-func validPayloadJSON(sourceName, sourcePath, playlistName, outputPath string) string {
-	sourceType := "bdmv"
-	if strings.EqualFold(filepath.Ext(strings.TrimSpace(sourcePath)), ".iso") {
-		sourceType = "iso"
-	}
-	payload := map[string]any{
-		"source": map[string]any{
-			"name": sourceName,
-			"path": sourcePath,
-			"type": sourceType,
+func validTestDraft(sourcePath, playlistName, outputPath string) *Draft {
+	return &Draft{
+		SourcePath: sourcePath,
+		Playlist:   playlistName,
+		OutputPath: outputPath,
+		Video: VideoTrack{
+			Name:       "Main Video",
+			Codec:      "HEVC",
+			Resolution: "2160p",
 		},
-		"bdinfo": map[string]any{
-			"playlistName": playlistName,
-		},
-		"draft": map[string]any{
-			"playlistName": playlistName,
-			"video": map[string]any{
-				"name":       "Main Video",
-				"codec":      "HEVC",
-				"resolution": "2160p",
-			},
-			"audio":     []any{},
-			"subtitles": []any{},
-			"makemkv": map[string]any{
-				"playlistName": playlistName,
-				"titleId":      4,
-				"audio":        []any{},
-				"subtitles":    []any{},
-			},
-		},
-		"outputPath": outputPath,
+		Audio:     []AudioTrack{},
+		Subtitles: []SubtitleTrack{},
 	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		panic(err)
-	}
-	return string(encoded)
 }

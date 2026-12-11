@@ -1,7 +1,6 @@
 package media
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,8 +171,8 @@ func TestScannerGivesDistinctIDsToISOFilesWithSameBasename(t *testing.T) {
 	}
 
 	expectedIDs := map[string]string{
-		url.PathEscape(filepath.ToSlash(filepath.Join("dir1", "Movie.iso"))): isoOne,
-		url.PathEscape(filepath.ToSlash(filepath.Join("dir2", "Movie.iso"))): isoTwo,
+		filepath.ToSlash(filepath.Join("dir1", "Movie.iso")): isoOne,
+		filepath.ToSlash(filepath.Join("dir2", "Movie.iso")): isoTwo,
 	}
 	for _, item := range items {
 		if item.Type != SourceISO {
@@ -275,5 +274,94 @@ func TestScannerFindsMultipleRootLevelISOFiles(t *testing.T) {
 		if found[path] != name {
 			t.Fatalf("expected ISO path %q to map to name %q, got %+v", path, name, items)
 		}
+	}
+}
+
+func TestScannerGivesDistinctIDsToBDMVFoldersWithSameBasename(t *testing.T) {
+	root := t.TempDir()
+	discOne := filepath.Join(root, "dir1", "DiscA")
+	discTwo := filepath.Join(root, "dir2", "DiscA")
+	for _, discPath := range []string{discOne, discTwo} {
+		if err := os.MkdirAll(filepath.Join(discPath, "BDMV", "PLAYLIST"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(discPath, "BDMV", "index.bdmv"), []byte("index"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scanner := NewScanner()
+	items, err := scanner.Scan(root)
+	if err != nil {
+		t.Fatalf("Scan returned error: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 BDMV items, got %+v", items)
+	}
+
+	expectedIDs := map[string]string{
+		"dir1/DiscA": discOne,
+		"dir2/DiscA": discTwo,
+	}
+	for _, item := range items {
+		if item.Type != SourceBDMV {
+			t.Fatalf("expected BDMV source, got %+v", item)
+		}
+		expectedPath, ok := expectedIDs[item.ID]
+		if !ok {
+			t.Fatalf("unexpected BDMV ID %q, got %+v", item.ID, items)
+		}
+		if item.Path != expectedPath {
+			t.Fatalf("expected BDMV ID %q to map to path %q, got %q", item.ID, expectedPath, item.Path)
+		}
+		delete(expectedIDs, item.ID)
+	}
+	if len(expectedIDs) != 0 {
+		t.Fatalf("missing expected BDMV IDs, got %+v", items)
+	}
+}
+
+func TestScannerPreservesSpecialCharactersInSourceIDs(t *testing.T) {
+	root := t.TempDir()
+	bdmvDir := filepath.Join(root, "2024", "Disc #1? 100% 中文")
+	isoFile := filepath.Join(root, "sub", "Movie #1?.iso")
+	if err := os.MkdirAll(filepath.Join(bdmvDir, "BDMV", "PLAYLIST"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bdmvDir, "BDMV", "index.bdmv"), []byte("index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(isoFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(isoFile, []byte("iso"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := NewScanner()
+	items, err := scanner.Scan(root)
+	if err != nil {
+		t.Fatalf("Scan returned error: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %+v", items)
+	}
+
+	expectedIDs := map[string]string{
+		"2024/Disc #1? 100% 中文": bdmvDir,
+		"sub/Movie #1?.iso":      isoFile,
+	}
+	for _, item := range items {
+		expectedPath, ok := expectedIDs[item.ID]
+		if !ok {
+			t.Fatalf("unexpected source ID %q, got %+v", item.ID, items)
+		}
+		if item.Path != expectedPath {
+			t.Fatalf("expected source ID %q to map to path %q, got %q", item.ID, expectedPath, item.Path)
+		}
+		delete(expectedIDs, item.ID)
+	}
+	if len(expectedIDs) != 0 {
+		t.Fatalf("missing expected IDs %+v", expectedIDs)
 	}
 }

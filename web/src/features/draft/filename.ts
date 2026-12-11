@@ -1,0 +1,71 @@
+import type { Draft, DraftTrack } from '../../api/types';
+
+const letterOrDigitPattern = /^[\p{L}\p{N}]$/u;
+const spacePattern = /^\s$/u;
+
+function defaultSelectedAudio(draft: Draft): DraftTrack | undefined {
+  return (
+    draft.audio.find((track) => track.selected && track.default) ||
+    draft.audio.find((track) => track.selected) ||
+    draft.audio.find((track) => track.default)
+  );
+}
+
+function sanitizeFilename(value: string): string {
+  let out = '';
+  let lastDot = false;
+  let lastSpace = false;
+
+  for (const ch of value) {
+    if (letterOrDigitPattern.test(ch) || ch === '(' || ch === ')') {
+      out += ch;
+      lastDot = false;
+      lastSpace = false;
+      continue;
+    }
+    if (ch === '.' || ch === '+' || ch === '-' || ch === '_') {
+      const mapped = ch === '_' ? '.' : ch;
+      if (!lastDot && out.length > 0) {
+        out += mapped;
+        lastDot = mapped === '.';
+        lastSpace = false;
+      }
+      continue;
+    }
+    if (spacePattern.test(ch)) {
+      if (!lastSpace && out.length > 0) {
+        out += ' ';
+        lastSpace = true;
+        lastDot = false;
+      }
+    }
+  }
+
+  return out.replace(/^[ .]+|[ .]+$/g, '');
+}
+
+function buildHDRLabel(hdrType: string | undefined, dvMergeEnabled: boolean | undefined): string {
+  let hdrLabel = (hdrType || '').trim();
+  if (dvMergeEnabled && !hdrLabel.toUpperCase().includes('DV')) {
+    hdrLabel = 'DV.HDR';
+  }
+  if (hdrLabel.trim().toUpperCase() === 'HDR.DV') {
+    hdrLabel = 'DV.HDR';
+  }
+  return hdrLabel;
+}
+
+export function buildFilenamePreview(draft: Draft, fallbackTitle: string): string {
+  const title = (draft.title || fallbackTitle || 'Untitled').trim();
+  const resolution = (draft.video.resolution || '').trim();
+  const left = [title, resolution].filter(Boolean).join(' - ');
+  const hdrLabel = buildHDRLabel(draft.video.hdrType, draft.dvMergeEnabled);
+  const videoCodec = (draft.video.codec || '').trim();
+  const defaultAudio = defaultSelectedAudio(draft);
+  const audioLabel = (defaultAudio?.codecLabel || '').trim() || 'UnknownAudio';
+
+  const parts = [left, 'BluRay', 'Remux', hdrLabel, videoCodec, audioLabel].filter(
+    (part) => part.trim().length > 0
+  );
+  return `${sanitizeFilename(parts.join('.'))}.mkv`;
+}

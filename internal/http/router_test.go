@@ -6,155 +6,195 @@ import (
 	"testing"
 )
 
-func TestProtectedRouteRejectsAnonymousRequests(t *testing.T) {
-	router := NewRouter(testDependencies())
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current", nil)
-	res := httptest.NewRecorder()
-
-	router.ServeHTTP(res, req)
-
-	if res.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", res.Code)
-	}
-}
-
-func TestProtectedLogoutRejectsAnonymousRequests(t *testing.T) {
-	router := NewRouter(testDependencies())
-	req := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
-	res := httptest.NewRecorder()
-
-	router.ServeHTTP(res, req)
-
-	if res.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", res.Code)
-	}
-}
-
-func TestProtectedPostJobsUsesCreateHandler(t *testing.T) {
-	router := NewRouter(testDependenciesWithAuthBypass(func(deps *Dependencies) {
-		deps.JobsCreate = func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusAccepted)
+func TestPublicRoutesAllowAnonymousRequests(t *testing.T) {
+	loginCalled := false
+	sessionCalled := false
+	router := NewRouter(testDependencies(func(deps *Dependencies) {
+		deps.RequireAuth = func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			})
 		}
-		deps.JobsCurrent = func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusTeapot)
-		}
-	}))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/jobs", nil)
-	res := httptest.NewRecorder()
-
-	router.ServeHTTP(res, req)
-
-	if res.Code != http.StatusAccepted {
-		t.Fatalf("expected 202, got %d", res.Code)
-	}
-}
-
-func TestProtectedGetCurrentJobUsesCurrentHandler(t *testing.T) {
-	router := NewRouter(testDependenciesWithAuthBypass(func(deps *Dependencies) {
-		deps.JobsCurrent = func(w http.ResponseWriter, r *http.Request) {
+		deps.Login = func(w http.ResponseWriter, r *http.Request) {
+			loginCalled = true
 			w.WriteHeader(http.StatusOK)
 		}
-		deps.JobsCreate = func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusTeapot)
-		}
-	}))
-
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current", nil)
-	res := httptest.NewRecorder()
-
-	router.ServeHTTP(res, req)
-
-	if res.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", res.Code)
-	}
-}
-
-func TestProtectedGetCurrentJobLogUsesCurrentLogHandler(t *testing.T) {
-	router := NewRouter(testDependenciesWithAuthBypass(func(deps *Dependencies) {
-		deps.JobsCurrentLog = func(w http.ResponseWriter, r *http.Request) {
+		deps.Session = func(w http.ResponseWriter, r *http.Request) {
+			sessionCalled = true
 			w.WriteHeader(http.StatusOK)
 		}
-		deps.JobsCurrent = func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusTeapot)
-		}
 	}))
 
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current/log", nil)
-	res := httptest.NewRecorder()
+	loginRes := httptest.NewRecorder()
+	router.ServeHTTP(loginRes, httptest.NewRequest(http.MethodPost, "/api/login", nil))
+	if loginRes.Code != http.StatusOK || !loginCalled {
+		t.Fatalf("expected public POST /api/login to succeed, code=%d called=%v", loginRes.Code, loginCalled)
+	}
 
-	router.ServeHTTP(res, req)
-
-	if res.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", res.Code)
+	sessionRes := httptest.NewRecorder()
+	router.ServeHTTP(sessionRes, httptest.NewRequest(http.MethodGet, "/api/session", nil))
+	if sessionRes.Code != http.StatusOK || !sessionCalled {
+		t.Fatalf("expected public GET /api/session to succeed, code=%d called=%v", sessionRes.Code, sessionCalled)
 	}
 }
 
-func TestProtectedPostCurrentJobStopUsesStopHandler(t *testing.T) {
-	router := NewRouter(testDependenciesWithAuthBypass(func(deps *Dependencies) {
-		deps.JobsCurrentStop = func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusAccepted)
-		}
-		deps.JobsCurrent = func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusTeapot)
-		}
-	}))
+func TestProtectedRoutesRejectAnonymousRequests(t *testing.T) {
+	router := NewRouter(testDependencies(nil))
 
-	req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
-	res := httptest.NewRecorder()
-	router.ServeHTTP(res, req)
+	routes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/sources"},
+		{http.MethodPost, "/api/sources/resolve"},
+		{http.MethodPost, "/api/jobs"},
+		{http.MethodGet, "/api/jobs/current"},
+		{http.MethodPost, "/api/jobs/current/stop"},
+	}
 
-	if res.Code != http.StatusAccepted {
-		t.Fatalf("expected 202, got %d", res.Code)
+	for _, tc := range routes {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		if res.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s: expected 401, got %d", tc.method, tc.path, res.Code)
+		}
 	}
 }
 
-func TestProtectedGetCurrentJobStopReturnsMethodNotAllowed(t *testing.T) {
-	router := NewRouter(testDependenciesWithAuthBypass(func(deps *Dependencies) {
-		deps.JobsCurrentStop = func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusAccepted)
+func TestProtectedRoutesDispatchToConfiguredHandlers(t *testing.T) {
+	cases := []struct {
+		method string
+		path   string
+		wire   func(*Dependencies, http.HandlerFunc)
+		status int
+	}{
+		{
+			method: http.MethodGet,
+			path:   "/api/sources",
+			wire:   func(d *Dependencies, h http.HandlerFunc) { d.SourcesList = h },
+			status: http.StatusOK,
+		},
+		{
+			method: http.MethodPost,
+			path:   "/api/sources/resolve",
+			wire:   func(d *Dependencies, h http.HandlerFunc) { d.SourcesResolve = h },
+			status: http.StatusOK,
+		},
+		{
+			method: http.MethodPost,
+			path:   "/api/jobs",
+			wire:   func(d *Dependencies, h http.HandlerFunc) { d.JobsCreate = h },
+			status: http.StatusAccepted,
+		},
+		{
+			method: http.MethodGet,
+			path:   "/api/jobs/current",
+			wire:   func(d *Dependencies, h http.HandlerFunc) { d.JobsCurrent = h },
+			status: http.StatusOK,
+		},
+		{
+			method: http.MethodPost,
+			path:   "/api/jobs/current/stop",
+			wire:   func(d *Dependencies, h http.HandlerFunc) { d.JobsCurrentStop = h },
+			status: http.StatusAccepted,
+		},
+	}
+
+	for _, tc := range cases {
+		called := false
+		router := NewRouter(testDependenciesWithAuthBypass(func(deps *Dependencies) {
+			tc.wire(deps, func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				w.WriteHeader(tc.status)
+			})
+		}))
+
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+
+		if res.Code != tc.status || !called {
+			t.Fatalf("%s %s: expected status %d and called=true, got status=%d called=%v", tc.method, tc.path, tc.status, res.Code, called)
 		}
-	}))
-
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current/stop", nil)
-	res := httptest.NewRecorder()
-
-	router.ServeHTTP(res, req)
-
-	if res.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405, got %d", res.Code)
 	}
 }
 
-func testDependencies() Dependencies {
-	return testDependenciesWithAuthBypass(nil)
+func TestProtectedWrongMethodReturnsMethodNotAllowed(t *testing.T) {
+	router := NewRouter(testDependenciesWithAuthBypass(nil))
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/jobs/current/stop"},
+		{http.MethodPost, "/api/sources"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+
+		if res.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s %s: expected 405, got %d", tc.method, tc.path, res.Code)
+		}
+	}
 }
 
-func testDependenciesWithAuthBypass(mutator func(*Dependencies)) Dependencies {
+func TestRemovedLegacyEndpointsReturnNotFoundOrMethodNotAllowed(t *testing.T) {
+	router := NewRouter(testDependenciesWithAuthBypass(nil))
+
+	removed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/logout"},
+		{http.MethodGet, "/api/config"},
+		{http.MethodPost, "/api/sources/scan"},
+		{http.MethodPost, "/api/sources/disc-1/resolve"},
+		{http.MethodPost, "/api/drafts/preview-filename"},
+		{http.MethodGet, "/api/jobs/current/log"},
+	}
+
+	for _, tc := range removed {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+
+		if res.Code != http.StatusNotFound && res.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("removed %s %s: expected 404 or 405, got %d", tc.method, tc.path, res.Code)
+		}
+	}
+}
+
+func testDependencies(mutator func(*Dependencies)) Dependencies {
 	noop := func(http.ResponseWriter, *http.Request) {}
 	deps := Dependencies{
 		RequireAuth: func(next http.Handler) http.Handler {
-			if mutator != nil {
-				return next
-			}
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 			})
 		},
 		Login:           noop,
-		Logout:          noop,
-		ConfigGet:       noop,
-		SourcesScan:     noop,
+		Session:         noop,
 		SourcesList:     noop,
 		SourcesResolve:  noop,
-		DraftsPreview:   noop,
 		JobsCreate:      noop,
 		JobsCurrent:     noop,
 		JobsCurrentStop: noop,
-		JobsCurrentLog:  noop,
 	}
 	if mutator != nil {
 		mutator(&deps)
 	}
 	return deps
+}
+
+func testDependenciesWithAuthBypass(mutator func(*Dependencies)) Dependencies {
+	return testDependencies(func(deps *Dependencies) {
+		deps.RequireAuth = func(next http.Handler) http.Handler {
+			return next
+		}
+		if mutator != nil {
+			mutator(deps)
+		}
+	})
 }

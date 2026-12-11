@@ -10,18 +10,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 	"github.com/guowanghushifu/mkv-maker/internal/media"
 	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
 
 type stubTasksManager struct {
-	startReq     remux.StartRequest
-	startCalled  bool
-	startFn      func(remux.StartRequest) (remux.Task, error)
-	currentFn    func() (remux.Task, error)
-	currentLogFn func() (string, error)
-	stopFn       func() error
-	stopCalled   bool
+	startReq           remux.StartRequest
+	startCalled        bool
+	startFn            func(remux.StartRequest) (remux.Task, error)
+	currentSnapshotFn  func(logJobID string, logOffset int) (remux.CurrentSnapshot, error)
+	gotLogJobID        string
+	gotLogOffset       int
+	currentSnapCalled  bool
+	stopFn             func() error
+	stopCalled         bool
 }
 
 func (s *stubTasksManager) Start(req remux.StartRequest) (remux.Task, error) {
@@ -33,18 +36,14 @@ func (s *stubTasksManager) Start(req remux.StartRequest) (remux.Task, error) {
 	return remux.Task{}, nil
 }
 
-func (s *stubTasksManager) Current() (remux.Task, error) {
-	if s.currentFn != nil {
-		return s.currentFn()
+func (s *stubTasksManager) CurrentSnapshot(logJobID string, logOffset int) (remux.CurrentSnapshot, error) {
+	s.currentSnapCalled = true
+	s.gotLogJobID = logJobID
+	s.gotLogOffset = logOffset
+	if s.currentSnapshotFn != nil {
+		return s.currentSnapshotFn(logJobID, logOffset)
 	}
-	return remux.Task{}, remux.ErrTaskNotFound
-}
-
-func (s *stubTasksManager) CurrentLog() (string, error) {
-	if s.currentLogFn != nil {
-		return s.currentLogFn()
-	}
-	return "", remux.ErrTaskNotFound
+	return remux.CurrentSnapshot{Job: nil, LogChunk: "", NextLogOffset: 0, LogReset: true}, nil
 }
 
 func (s *stubTasksManager) StopCurrent() error {
@@ -55,32 +54,47 @@ func (s *stubTasksManager) StopCurrent() error {
 	return nil
 }
 
-func TestJobsHandlerCreateReturnsAcceptedTask(t *testing.T) {
+func TestJobsHandlerCreateReturnsAcceptedTaskForBDMV(t *testing.T) {
 	inputRoot := t.TempDir()
-	sourcePath := filepath.Join(inputRoot, "Nightcrawler", "BDMV")
-	if err := os.MkdirAll(filepath.Join(sourcePath, "PLAYLIST"), 0o755); err != nil {
+	sourcePath := filepath.Join(inputRoot, "movies", "Nightcrawler")
+	playlistPath := filepath.Join(sourcePath, "BDMV", "PLAYLIST", "00800.MPLS")
+	if err := os.MkdirAll(filepath.Dir(playlistPath), 0o755); err != nil {
 		t.Fatalf("mkdir failed: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(sourcePath, "PLAYLIST", "00800.MPLS"), []byte("playlist"), 0o644); err != nil {
+	if err := os.WriteFile(playlistPath, []byte("playlist"), 0o644); err != nil {
 		t.Fatalf("write file failed: %v", err)
 	}
 	outputRoot := t.TempDir()
-	reqBody := validCreateBody(sourcePath, outputRoot, "Nightcrawler - 2160p.mkv", "00800.MPLS", "Nightcrawler Disc")
+	scanner := stubSourceScanner{items: []media.SourceEntry{{
+		ID:   "movies/Nightcrawler",
+		Name: "Nightcrawler Disc",
+		Path: sourcePath,
+		Type: media.SourceBDMV,
+	}}}
 	manager := &stubTasksManager{
-		startFn: func(_ remux.StartRequest) (remux.Task, error) {
+		startFn: func(req remux.StartRequest) (remux.Task, error) {
 			return remux.Task{
 				ID:           "task-123",
-				SourceName:   "Nightcrawler Disc",
-				OutputName:   "Nightcrawler - 2160p.mkv",
-				OutputPath:   filepath.Join(outputRoot, "Nightcrawler - 2160p.mkv"),
-				PlaylistName: "00800.MPLS",
+				SourceName:   req.SourceName,
+				OutputName:   req.OutputName,
+				OutputPath:   req.OutputPath,
+				PlaylistName: req.PlaylistName,
 				CreatedAt:    "2026-03-29T12:00:00Z",
 				Status:       "running",
 			}, nil
 		},
 	}
-	h := NewJobsHandler(manager, inputRoot, outputRoot)
+	h := NewJobsHandler(manager, inputRoot, outputRoot, scanner)
 
+	reqBody := `{
+		"sourceId":"movies/Nightcrawler",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Nightcrawler - 2160p.mkv",
+		"title":"Nightcrawler",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p","hdrType":"DV.HDR"},
+		"audio":[{"id":"A1","sourceIndex":0,"name":"English Atmos","language":"eng","codecLabel":"TrueHD.7.1","default":true,"selected":true}],
+		"subtitles":[{"id":"S1","sourceIndex":1,"name":"Chinese","language":"chi","default":true,"selected":true,"forced":true}]
+	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -94,37 +108,37 @@ func TestJobsHandlerCreateReturnsAcceptedTask(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if body.SourceName != "Nightcrawler Disc" {
-		t.Fatalf("unexpected source name %q", body.SourceName)
-	}
-	if body.PlaylistName != "00800.MPLS" {
-		t.Fatalf("unexpected playlist name %q", body.PlaylistName)
-	}
-	if body.OutputName != "Nightcrawler - 2160p.mkv" {
-		t.Fatalf("unexpected output name %q", body.OutputName)
+	if body.SourceName != "Nightcrawler Disc" || body.PlaylistName != "00800.MPLS" || body.OutputName != "Nightcrawler - 2160p.mkv" {
+		t.Fatalf("unexpected task response: %+v", body)
 	}
 	if !manager.startCalled {
 		t.Fatal("expected Start to be called")
 	}
-	if manager.startReq.SourceName != "Nightcrawler Disc" {
-		t.Fatalf("unexpected forwarded source name %q", manager.startReq.SourceName)
-	}
-	if manager.startReq.OutputName != "Nightcrawler - 2160p.mkv" {
-		t.Fatalf("unexpected forwarded output name %q", manager.startReq.OutputName)
-	}
-	if manager.startReq.PlaylistName != "00800.MPLS" {
-		t.Fatalf("unexpected forwarded playlist name %q", manager.startReq.PlaylistName)
+	if manager.startReq.SourceID != "movies/Nightcrawler" || manager.startReq.SourceType != "bdmv" {
+		t.Fatalf("unexpected source metadata: %+v", manager.startReq)
 	}
 	expectedOutputPath := filepath.Join(outputRoot, "Nightcrawler - 2160p.mkv")
 	if manager.startReq.OutputPath != expectedOutputPath {
-		t.Fatalf("unexpected forwarded output path %q", manager.startReq.OutputPath)
+		t.Fatalf("unexpected output path %q, want %q", manager.startReq.OutputPath, expectedOutputPath)
 	}
-	if manager.startReq.PayloadJSON != strings.TrimSpace(reqBody) {
-		t.Fatalf("expected payload json to preserve request body, got %q", manager.startReq.PayloadJSON)
+	if manager.startReq.Draft == nil {
+		t.Fatal("expected Draft to be populated")
+	}
+	if manager.startReq.Draft.SourcePath != playlistPath {
+		t.Fatalf("expected Draft.SourcePath %q, got %q", playlistPath, manager.startReq.Draft.SourcePath)
+	}
+	if manager.startReq.Draft.MakeMKVSourcePath != sourcePath {
+		t.Fatalf("expected Draft.MakeMKVSourcePath %q, got %q", sourcePath, manager.startReq.Draft.MakeMKVSourcePath)
+	}
+	if len(manager.startReq.Draft.Audio) != 1 || manager.startReq.Draft.Audio[0].SourceIndex != 0 {
+		t.Fatalf("unexpected draft audio: %+v", manager.startReq.Draft.Audio)
+	}
+	if len(manager.startReq.Draft.Subtitles) != 1 || !manager.startReq.Draft.Subtitles[0].Forced {
+		t.Fatalf("unexpected draft subtitles: %+v", manager.startReq.Draft.Subtitles)
 	}
 }
 
-func TestJobsHandlerCreateUsesCanonicalISOPathDirectly(t *testing.T) {
+func TestJobsHandlerCreateUsesCanonicalISOPathFromScanner(t *testing.T) {
 	inputRoot := t.TempDir()
 	isoPath := filepath.Join(inputRoot, "library", "Nightcrawler.iso")
 	if err := os.MkdirAll(filepath.Dir(isoPath), 0o755); err != nil {
@@ -135,186 +149,137 @@ func TestJobsHandlerCreateUsesCanonicalISOPathDirectly(t *testing.T) {
 	}
 	outputRoot := t.TempDir()
 	scanner := stubSourceScanner{items: []media.SourceEntry{{
-		ID:   "movies-nightcrawler-iso",
+		ID:   "library/Nightcrawler.iso",
 		Name: "Nightcrawler",
 		Path: isoPath,
 		Type: media.SourceISO,
 	}}}
 	manager := &stubTasksManager{
-		startFn: func(_ remux.StartRequest) (remux.Task, error) {
+		startFn: func(req remux.StartRequest) (remux.Task, error) {
 			return remux.Task{
 				ID:           "task-123",
-				SourceName:   "Nightcrawler",
-				OutputName:   "Nightcrawler.mkv",
-				OutputPath:   filepath.Join(outputRoot, "Nightcrawler.mkv"),
-				PlaylistName: "00800.MPLS",
+				SourceName:   req.SourceName,
+				OutputName:   req.OutputName,
+				OutputPath:   req.OutputPath,
+				PlaylistName: req.PlaylistName,
 				CreatedAt:    "2026-04-01T00:00:00Z",
 				Status:       "running",
 			}, nil
 		},
 	}
 	h := NewJobsHandler(manager, inputRoot, outputRoot, scanner)
-	forgedPath := filepath.Join(t.TempDir(), "wrong.iso")
 	reqBody := `{
-		"source":{"id":"movies-nightcrawler-iso","name":"Nightcrawler","path":"` + forgedPath + `","type":"iso"},
-		"bdinfo":{"playlistName":"00800.MPLS","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"},
-		"draft":{"playlistName":"00800.MPLS","makemkv":{"playlistName":"00800.MPLS","titleId":4,"audio":[],"subtitles":[]}},
+		"sourceId":"library/Nightcrawler.iso",
+		"playlistName":"00800.MPLS",
 		"outputFilename":"Nightcrawler.mkv",
-		"outputPath":"` + filepath.Join(outputRoot, "Nightcrawler.mkv") + `"
+		"title":"Nightcrawler",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
+		"audio":[],
+		"subtitles":[]
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
+
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
 	}
-	if manager.startReq.SourceType != "iso" || manager.startReq.SourceID != "movies-nightcrawler-iso" {
+	if manager.startReq.SourceType != "iso" || manager.startReq.SourceID != "library/Nightcrawler.iso" {
 		t.Fatalf("unexpected start request %+v", manager.startReq)
 	}
-	if manager.startReq.SourceLeaseGeneration != 0 {
-		t.Fatalf("expected no ISO lease generation, got %d", manager.startReq.SourceLeaseGeneration)
-	}
-	if !strings.Contains(manager.startReq.PayloadJSON, isoPath) {
-		t.Fatalf("expected payload JSON to reference canonical ISO path, got %q", manager.startReq.PayloadJSON)
-	}
-	if strings.Contains(manager.startReq.PayloadJSON, forgedPath) {
-		t.Fatalf("expected forged request path to be ignored, got %q", manager.startReq.PayloadJSON)
-	}
-	if strings.Contains(manager.startReq.PayloadJSON, `"type":"bdmv"`) {
-		t.Fatalf("expected payload JSON to keep source type iso, got %q", manager.startReq.PayloadJSON)
+	if manager.startReq.Draft == nil || manager.startReq.Draft.SourcePath != isoPath || manager.startReq.Draft.MakeMKVSourcePath != isoPath {
+		t.Fatalf("expected canonical ISO path in draft, got %+v", manager.startReq.Draft)
 	}
 }
 
-func TestJobsHandlerCreateUsesCanonicalISOScanData(t *testing.T) {
+func TestJobsHandlerCreateRejectsUnknownSourceIDWithNotFound(t *testing.T) {
 	inputRoot := t.TempDir()
-	canonicalPath := filepath.Join(inputRoot, "canonical", "Nightcrawler.iso")
-	if err := os.MkdirAll(filepath.Dir(canonicalPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(canonicalPath, []byte("iso"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	outputRoot := t.TempDir()
-	forgedPath := filepath.Join(t.TempDir(), "forged.iso")
-	scanner := stubSourceScanner{items: []media.SourceEntry{{
-		ID:   "movies-nightcrawler-iso",
-		Name: "Nightcrawler",
-		Path: canonicalPath,
-		Type: media.SourceISO,
-	}}}
-	manager := &stubTasksManager{
-		startFn: func(_ remux.StartRequest) (remux.Task, error) {
-			return remux.Task{ID: "task-123", Status: "running"}, nil
-		},
-	}
-	h := NewJobsHandler(manager, inputRoot, outputRoot, scanner)
+	h := NewJobsHandler(&stubTasksManager{}, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{}})
+
 	reqBody := `{
-		"source":{"id":"movies-nightcrawler-iso","name":"Sneaky","path":"` + forgedPath + `","type":"iso"},
-		"bdinfo":{"playlistName":"00800.MPLS","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"},
-		"draft":{"playlistName":"00800.MPLS","makemkv":{"playlistName":"00800.MPLS","titleId":4,"audio":[],"subtitles":[]}},
-		"outputFilename":"Nightcrawler.mkv",
-		"outputPath":"` + filepath.Join(outputRoot, "Nightcrawler.mkv") + `"
+		"sourceId":"missing/disc",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Disc.mkv",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
-	}
-	if !strings.Contains(manager.startReq.PayloadJSON, canonicalPath) {
-		t.Fatalf("expected canonical ISO path in payload, got %q", manager.startReq.PayloadJSON)
-	}
-	if strings.Contains(manager.startReq.PayloadJSON, forgedPath) {
-		t.Fatalf("expected forged request path to be ignored, got %q", manager.startReq.PayloadJSON)
-	}
-	if manager.startReq.SourceName != "Nightcrawler" {
-		t.Fatalf("expected canonical source name, got %q", manager.startReq.SourceName)
-	}
-	if manager.startReq.SourceID != "movies-nightcrawler-iso" {
-		t.Fatalf("expected canonical source id, got %q", manager.startReq.SourceID)
-	}
+	assertHandlerJSONError(t, w, http.StatusNotFound, "source_not_found")
 }
 
-func TestJobsHandlerStopCurrentReturnsAccepted(t *testing.T) {
-	manager := &stubTasksManager{
-		stopFn: func() error { return nil },
-	}
-	h := NewJobsHandler(manager, "/bd_input", "/remux")
+func TestJobsHandlerCreateRejectsInvalidOutputFilename(t *testing.T) {
+	inputRoot := t.TempDir()
+	outputRoot := t.TempDir()
+	h := NewJobsHandler(&stubTasksManager{}, inputRoot, outputRoot, stubSourceScanner{})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
-	w := httptest.NewRecorder()
-	h.StopCurrent(w, req)
+	for _, badName := range []string{"", "   ", ".", "..", "../evil.mkv", "sub/evil.mkv", `sub\evil.mkv`} {
+		reqBody, _ := json.Marshal(map[string]any{
+			"sourceId":       "Disc",
+			"playlistName":   "00800.MPLS",
+			"outputFilename": badName,
+			"video":          map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(string(reqBody)))
+		w := httptest.NewRecorder()
+		h.Create(w, req)
 
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("expected 202, got %d", w.Code)
-	}
-	if !manager.stopCalled {
-		t.Fatal("expected StopCurrent to be called")
-	}
-}
-
-func TestJobsHandlerStopCurrentReturnsNotFoundWithoutRunningTask(t *testing.T) {
-	manager := &stubTasksManager{
-		stopFn: func() error { return remux.ErrTaskNotFound },
-	}
-	h := NewJobsHandler(manager, "/bd_input", "/remux")
-
-	req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
-	w := httptest.NewRecorder()
-	h.StopCurrent(w, req)
-
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d", w.Code)
-	}
-}
-
-func TestJobsHandlerStopCurrentReturnsInternalServerErrorOnUnexpectedError(t *testing.T) {
-	manager := &stubTasksManager{
-		stopFn: func() error { return errors.New("boom") },
-	}
-	h := NewJobsHandler(manager, "/bd_input", "/remux")
-
-	req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
-	w := httptest.NewRecorder()
-	h.StopCurrent(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d", w.Code)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("badName=%q: expected 400, got %d: %s", badName, w.Code, w.Body.String())
+		}
+		var errResp apierror.Response
+		if err := json.NewDecoder(w.Body).Decode(&errResp); err != nil {
+			t.Fatalf("decode error failed: %v", err)
+		}
+		if errResp.Error.Code != "missing_output_filename" && errResp.Error.Code != "invalid_output_filename" {
+			t.Fatalf("unexpected error code %q for %q", errResp.Error.Code, badName)
+		}
 	}
 }
 
 func TestJobsHandlerCreateRejectsPlaylistTraversal(t *testing.T) {
 	inputRoot := t.TempDir()
-	sourcePath := filepath.Join(inputRoot, "Disc", "BDMV")
-	if err := os.MkdirAll(filepath.Join(sourcePath, "PLAYLIST"), 0o755); err != nil {
-		t.Fatalf("mkdir failed: %v", err)
-	}
 	outputRoot := t.TempDir()
+	h := NewJobsHandler(&stubTasksManager{}, inputRoot, outputRoot, stubSourceScanner{})
 
-	manager := remux.NewManager()
-	defer manager.Close()
-	h := NewJobsHandler(manager, inputRoot, outputRoot)
-	reqBody := `{
-		"source":{"name":"Disc","path":"` + sourcePath + `","type":"bdmv"},
-		"bdinfo":{"playlistName":"../INDEX.BDMV","rawText":"PLAYLIST REPORT:\nName: ../INDEX.BDMV"},
-		"draft":{"playlistName":"../INDEX.BDMV"},
-		"outputFilename":"Disc.mkv",
-		"outputPath":"` + filepath.Join(outputRoot, "Disc.mkv") + `"
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	h.Create(w, req)
+	for _, badPlaylist := range []string{"../00800.MPLS", `..\00800.MPLS`, "../INDEX.BDMV", "bad.mpls"} {
+		reqBody, _ := json.Marshal(map[string]any{
+			"sourceId":       "Disc",
+			"playlistName":   badPlaylist,
+			"outputFilename": "Disc.mkv",
+			"video":          map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(string(reqBody)))
+		w := httptest.NewRecorder()
+		h.Create(w, req)
 
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected status %d, got %d: %s", http.StatusBadRequest, w.Code, w.Body.String())
+		assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_playlist_name")
 	}
 }
 
-func TestJobsHandlerCreateRejectsSymlinkEscapeInOutputPath(t *testing.T) {
+func TestJobsHandlerCreateRejectsNegativeSelectedTrackIndex(t *testing.T) {
+	inputRoot := t.TempDir()
+	outputRoot := t.TempDir()
+	h := NewJobsHandler(&stubTasksManager{}, inputRoot, outputRoot, stubSourceScanner{})
+
+	reqBody := `{
+		"sourceId":"Disc",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Disc.mkv",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
+		"audio":[{"id":"A1","sourceIndex":-1,"name":"Eng","language":"eng","selected":true}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	w := httptest.NewRecorder()
+	h.Create(w, req)
+
+	assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_track_index")
+}
+
+func TestJobsHandlerCreateRejectsSymlinkLeafInOutputPath(t *testing.T) {
 	inputRoot := t.TempDir()
 	sourcePath := filepath.Join(inputRoot, "Disc", "BDMV")
 	if err := os.MkdirAll(filepath.Join(sourcePath, "PLAYLIST"), 0o755); err != nil {
@@ -326,28 +291,24 @@ func TestJobsHandlerCreateRejectsSymlinkEscapeInOutputPath(t *testing.T) {
 
 	outputRoot := t.TempDir()
 	outsideRoot := t.TempDir()
-	if err := os.Symlink(outsideRoot, filepath.Join(outputRoot, "outside-link")); err != nil {
+	if err := os.Symlink(filepath.Join(outsideRoot, "escape.mkv"), filepath.Join(outputRoot, "Disc.mkv")); err != nil {
 		t.Fatalf("symlink failed: %v", err)
 	}
 
-	manager := remux.NewManager()
-	defer manager.Close()
-	h := NewJobsHandler(manager, inputRoot, outputRoot)
+	h := NewJobsHandler(&stubTasksManager{}, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{{
+		ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV,
+	}}})
 	reqBody := `{
-		"source":{"name":"Disc","path":"` + sourcePath + `","type":"bdmv"},
-		"bdinfo":{"playlistName":"00800.MPLS","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"},
-		"draft":{"playlistName":"00800.MPLS","makemkv":{"playlistName":"00800.MPLS","titleId":4,"audio":[],"subtitles":[]}},
+		"sourceId":"Disc",
+		"playlistName":"00800.MPLS",
 		"outputFilename":"Disc.mkv",
-		"outputPath":"` + filepath.Join(outputRoot, "outside-link", "Disc.mkv") + `"
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected status %d, got %d: %s", http.StatusBadRequest, w.Code, w.Body.String())
-	}
+	assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_output_path")
 }
 
 func TestJobsHandlerCreateAllowsExistingOutputFile(t *testing.T) {
@@ -378,16 +339,16 @@ func TestJobsHandlerCreateAllowsExistingOutputFile(t *testing.T) {
 			}, nil
 		},
 	}
-	h := NewJobsHandler(manager, inputRoot, outputRoot)
+	h := NewJobsHandler(manager, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{{
+		ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV,
+	}}})
 	reqBody := `{
-		"source":{"name":"Disc","path":"` + sourcePath + `","type":"bdmv"},
-		"bdinfo":{"playlistName":"00800.MPLS","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"},
-		"draft":{"playlistName":"00800.MPLS","makemkv":{"playlistName":"00800.MPLS","titleId":4,"audio":[],"subtitles":[]}},
+		"sourceId":"Disc",
+		"playlistName":"00800.MPLS",
 		"outputFilename":"Disc.mkv",
-		"outputPath":"` + existingOutput + `"
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
@@ -422,17 +383,17 @@ func TestJobsHandlerCreateAcceptsLowercasePlaylistFileOnDisk(t *testing.T) {
 			}, nil
 		},
 	}
-	h := NewJobsHandler(manager, inputRoot, outputRoot)
+	h := NewJobsHandler(manager, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{{
+		ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV,
+	}}})
 
 	reqBody := `{
-		"source":{"name":"Disc","path":"` + sourcePath + `","type":"bdmv"},
-		"bdinfo":{"playlistName":"00003.MPLS","rawText":"PLAYLIST REPORT:\nName: 00003.MPLS"},
-		"draft":{"playlistName":"00003.MPLS","makemkv":{"playlistName":"00003.MPLS","titleId":4,"audio":[],"subtitles":[]}},
+		"sourceId":"Disc",
+		"playlistName":"00003.MPLS",
 		"outputFilename":"Disc.mkv",
-		"outputPath":"` + filepath.Join(outputRoot, "Disc.mkv") + `"
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
@@ -444,87 +405,33 @@ func TestJobsHandlerCreateAcceptsLowercasePlaylistFileOnDisk(t *testing.T) {
 	}
 }
 
-func TestJobsHandlerCurrentReturnsNotFoundWithoutTask(t *testing.T) {
-	manager := remux.NewManager()
-	defer manager.Close()
-	h := NewJobsHandler(manager, "/bd_input", "/remux")
-
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current", nil)
-	w := httptest.NewRecorder()
-	h.Current(w, req)
-
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d", w.Code)
+func TestJobsHandlerCreateMapsInvalidDraftToBadRequest(t *testing.T) {
+	inputRoot := t.TempDir()
+	isoPath := filepath.Join(inputRoot, "Disc.iso")
+	if err := os.WriteFile(isoPath, []byte("iso"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestJobsHandlerCurrentReturnsTask(t *testing.T) {
+	outputRoot := t.TempDir()
 	manager := &stubTasksManager{
-		currentFn: func() (remux.Task, error) {
-			return remux.Task{
-				ID:           "task-123",
-				SourceName:   "Nightcrawler Disc",
-				OutputName:   "Nightcrawler.mkv",
-				OutputPath:   "/remux/Nightcrawler.mkv",
-				PlaylistName: "00800.MPLS",
-				CreatedAt:    "2026-03-29T12:00:00Z",
-				Status:       "running",
-			}, nil
+		startFn: func(remux.StartRequest) (remux.Task, error) {
+			return remux.Task{}, remux.ErrInvalidDraft
 		},
 	}
-	h := NewJobsHandler(manager, "/bd_input", "/remux")
+	h := NewJobsHandler(manager, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{{
+		ID: "Disc.iso", Name: "Disc", Path: isoPath, Type: media.SourceISO,
+	}}})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current", nil)
+	reqBody := `{
+		"sourceId":"Disc.iso",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Disc.mkv",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
 	w := httptest.NewRecorder()
-	h.Current(w, req)
+	h.Create(w, req)
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var body remux.Task
-	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
-		t.Fatalf("decode failed: %v", err)
-	}
-	if body.ID != "task-123" {
-		t.Fatalf("unexpected task id %q", body.ID)
-	}
-}
-
-func TestJobsHandlerCurrentLogReturnsText(t *testing.T) {
-	manager := &stubTasksManager{
-		currentLogFn: func() (string, error) {
-			return "[2026-03-29T12:00:00Z] running\n", nil
-		},
-	}
-	h := NewJobsHandler(manager, "/bd_input", "/remux")
-
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current/log", nil)
-	w := httptest.NewRecorder()
-	h.CurrentLog(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	if !strings.Contains(w.Body.String(), "running") {
-		t.Fatalf("unexpected log body %q", w.Body.String())
-	}
-}
-
-func TestJobsHandlerCurrentReturnsInternalServerErrorOnUnexpectedError(t *testing.T) {
-	manager := &stubTasksManager{
-		currentFn: func() (remux.Task, error) {
-			return remux.Task{}, errors.New("boom")
-		},
-	}
-	h := NewJobsHandler(manager, "/bd_input", "/remux")
-
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current", nil)
-	w := httptest.NewRecorder()
-	h.Current(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d", w.Code)
-	}
+	assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_job_request")
 }
 
 func TestJobsHandlerCreateReturnsConflictWhenTaskRunning(t *testing.T) {
@@ -543,30 +450,167 @@ func TestJobsHandlerCreateReturnsConflictWhenTaskRunning(t *testing.T) {
 		},
 	}
 
-	h := NewJobsHandler(manager, inputRoot, outputRoot)
+	h := NewJobsHandler(manager, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{{
+		ID: "Nightcrawler", Name: "Nightcrawler Disc", Path: sourcePath, Type: media.SourceBDMV,
+	}}})
 	reqBody := `{
-		"source":{"id":"Nightcrawler","name":"Nightcrawler Disc","path":"` + sourcePath + `","type":"bdmv"},
-		"bdinfo":{"playlistName":"00800.MPLS","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"},
-		"draft":{"sourceId":"Nightcrawler","playlistName":"00800.MPLS","makemkv":{"playlistName":"00800.MPLS","titleId":4,"audio":[],"subtitles":[]}},
+		"sourceId":"Nightcrawler",
+		"playlistName":"00800.MPLS",
 		"outputFilename":"Nightcrawler.mkv",
-		"outputPath":"` + filepath.Join(outputRoot, "Nightcrawler.mkv") + `"
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
-	if w.Code != http.StatusConflict {
-		t.Fatalf("expected 409, got %d: %s", w.Code, w.Body.String())
+	assertHandlerJSONError(t, w, http.StatusConflict, "task_already_running")
+}
+
+func TestJobsHandlerCurrentReturnsEmptySnapshotWhenIdle(t *testing.T) {
+	manager := remux.NewManager()
+	defer manager.Close()
+	h := NewJobsHandler(manager, "/bd_input", "/remux", stubSourceScanner{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current", nil)
+	w := httptest.NewRecorder()
+	h.Current(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var body remux.CurrentSnapshot
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if body.Job != nil || body.LogChunk != "" || body.NextLogOffset != 0 || !body.LogReset {
+		t.Fatalf("unexpected idle snapshot %+v", body)
 	}
 }
 
-func validCreateBody(sourcePath, outputRoot, outputFilename, playlistName, sourceName string) string {
-	return `{
-		"source":{"id":"Nightcrawler","name":"` + sourceName + `","path":"` + sourcePath + `","type":"bdmv"},
-		"bdinfo":{"playlistName":"` + playlistName + `","rawText":"PLAYLIST REPORT:\nName: ` + playlistName + `"},
-		"draft":{"sourceId":"Nightcrawler","playlistName":"` + playlistName + `","makemkv":{"playlistName":"` + playlistName + `","titleId":4,"audio":[],"subtitles":[]}},
-		"outputFilename":"` + outputFilename + `",
-		"outputPath":"` + filepath.Join(outputRoot, outputFilename) + `"
-	}`
+func TestJobsHandlerCurrentForwardsLogParamsAndReturnsSnapshot(t *testing.T) {
+	manager := &stubTasksManager{
+		currentSnapshotFn: func(logJobID string, logOffset int) (remux.CurrentSnapshot, error) {
+			return remux.CurrentSnapshot{
+				Job: &remux.Task{
+					ID:           "task-123",
+					SourceName:   "Nightcrawler Disc",
+					OutputName:   "Nightcrawler.mkv",
+					OutputPath:   "/remux/Nightcrawler.mkv",
+					PlaylistName: "00800.MPLS",
+					CreatedAt:    "2026-03-29T12:00:00Z",
+					Status:       "running",
+				},
+				LogChunk:      "next line\n",
+				NextLogOffset: 24,
+				LogReset:      false,
+			}, nil
+		},
+	}
+	h := NewJobsHandler(manager, "/bd_input", "/remux", stubSourceScanner{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current?logJobId=task-123&logOffset=14", nil)
+	w := httptest.NewRecorder()
+	h.Current(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	if manager.gotLogJobID != "task-123" || manager.gotLogOffset != 14 {
+		t.Fatalf("expected forwarded params (task-123, 14), got (%q, %d)", manager.gotLogJobID, manager.gotLogOffset)
+	}
+	var body remux.CurrentSnapshot
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if body.Job == nil || body.Job.ID != "task-123" || body.LogChunk != "next line\n" || body.NextLogOffset != 24 || body.LogReset {
+		t.Fatalf("unexpected snapshot body %+v", body)
+	}
+}
+
+func TestJobsHandlerCurrentRejectsInvalidLogOffset(t *testing.T) {
+	h := NewJobsHandler(&stubTasksManager{}, "/bd_input", "/remux", stubSourceScanner{})
+
+	for _, query := range []string{"?logOffset=-1", "?logOffset=abc"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/jobs/current"+query, nil)
+		w := httptest.NewRecorder()
+		h.Current(w, req)
+
+		assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_log_offset")
+	}
+}
+
+func TestJobsHandlerCurrentReturnsInternalServerErrorOnUnexpectedError(t *testing.T) {
+	manager := &stubTasksManager{
+		currentSnapshotFn: func(string, int) (remux.CurrentSnapshot, error) {
+			return remux.CurrentSnapshot{}, errors.New("boom")
+		},
+	}
+	h := NewJobsHandler(manager, "/bd_input", "/remux", stubSourceScanner{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/jobs/current", nil)
+	w := httptest.NewRecorder()
+	h.Current(w, req)
+
+	assertHandlerJSONError(t, w, http.StatusInternalServerError, "current_job_failed")
+}
+
+func TestJobsHandlerStopCurrentReturnsAccepted(t *testing.T) {
+	manager := &stubTasksManager{
+		stopFn: func() error { return nil },
+	}
+	h := NewJobsHandler(manager, "/bd_input", "/remux", stubSourceScanner{})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
+	w := httptest.NewRecorder()
+	h.StopCurrent(w, req)
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", w.Code)
+	}
+	if !manager.stopCalled {
+		t.Fatal("expected StopCurrent to be called")
+	}
+}
+
+func TestJobsHandlerStopCurrentReturnsNotFoundJSONWithoutRunningTask(t *testing.T) {
+	manager := &stubTasksManager{
+		stopFn: func() error { return remux.ErrTaskNotFound },
+	}
+	h := NewJobsHandler(manager, "/bd_input", "/remux", stubSourceScanner{})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
+	w := httptest.NewRecorder()
+	h.StopCurrent(w, req)
+
+	assertHandlerJSONError(t, w, http.StatusNotFound, "task_not_found")
+}
+
+func TestJobsHandlerStopCurrentReturnsInternalServerErrorOnUnexpectedError(t *testing.T) {
+	manager := &stubTasksManager{
+		stopFn: func() error { return errors.New("boom") },
+	}
+	h := NewJobsHandler(manager, "/bd_input", "/remux", stubSourceScanner{})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
+	w := httptest.NewRecorder()
+	h.StopCurrent(w, req)
+
+	assertHandlerJSONError(t, w, http.StatusInternalServerError, "stop_job_failed")
+}
+
+func assertHandlerJSONError(t *testing.T, w *httptest.ResponseRecorder, wantStatus int, wantCode string) {
+	t.Helper()
+	if w.Code != wantStatus {
+		t.Fatalf("expected status %d, got %d: %s", wantStatus, w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json content type, got %q", ct)
+	}
+	var errResp apierror.Response
+	if err := json.NewDecoder(w.Body).Decode(&errResp); err != nil {
+		t.Fatalf("failed to decode JSON error response (%s): %v", w.Body.String(), err)
+	}
+	if errResp.Error.Code != wantCode {
+		t.Fatalf("expected error code %q, got %+v", wantCode, errResp)
+	}
 }

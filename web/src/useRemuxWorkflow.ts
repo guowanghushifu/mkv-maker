@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { UnauthorizedError, buildFilenamePreview, createApiClient } from './api/client';
-import type { Draft, Job, ParsedBDInfo, SourceEntry } from './api/types';
+import { UnauthorizedError, createApiClient } from './api/client';
+import type { CurrentJobSnapshot, Draft, Job, ParsedBDInfo, SourceEntry } from './api/types';
 import type { WorkflowStep } from './components/Layout';
+import { buildFilenamePreview } from './features/draft/filename';
 import {
   getMessages,
   loadStoredLocale,
-  loadStoredToken,
   saveStoredLocale,
-  saveStoredToken,
   type Locale,
 } from './i18n';
 import {
@@ -21,12 +20,14 @@ import {
   type PersistedWorkflowState,
 } from './workflowState';
 
+export type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated';
+
 const api = createApiClient();
 
-function normalizeDraft(nextDraft: Draft): Draft {
+function normalizeDraft(nextDraft: Draft, fallbackOutputDir = '/remux'): Draft {
   return {
     ...nextDraft,
-    outputDir: nextDraft.outputDir || '/output',
+    outputDir: nextDraft.outputDir || fallbackOutputDir || '/remux',
     dvMergeEnabled:
       typeof nextDraft.dvMergeEnabled === 'boolean'
         ? nextDraft.dvMergeEnabled
@@ -37,9 +38,11 @@ function normalizeDraft(nextDraft: Draft): Draft {
 export function useRemuxWorkflow() {
   const [initialWorkflow] = useState(() => loadStoredWorkflowState());
   const [locale, setLocale] = useState<Locale>(() => loadStoredLocale());
-  const [token, setToken] = useState<string | null>(() => loadStoredToken());
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('checking');
+  const authStatusRef = useRef<AuthStatus>('checking');
+  const [sessionOutputDir, setSessionOutputDir] = useState('/remux');
   const [step, setStep] = useState<WorkflowStep>(() =>
-    loadStoredToken() ? initialWorkflow?.step ?? 'scan' : 'login'
+    initialWorkflow?.step && initialWorkflow.step !== 'login' ? initialWorkflow.step : 'scan'
   );
   const [sources, setSources] = useState<SourceEntry[]>(() => initialWorkflow?.sources ?? []);
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(() => initialWorkflow?.selectedSourceId ?? null);
@@ -51,7 +54,6 @@ export function useRemuxWorkflow() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [parsingBDInfo, setParsingBDInfo] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(() => initialWorkflow?.draft ?? null);
-  const [filenamePreview, setFilenamePreview] = useState(() => initialWorkflow?.filenamePreview ?? '');
   const [outputFilename, setOutputFilename] = useState(() => initialWorkflow?.outputFilename ?? '');
   const [filenameEdited, setFilenameEdited] = useState(() => initialWorkflow?.filenameEdited ?? false);
   const [submittingJob, setSubmittingJob] = useState(false);
@@ -63,6 +65,27 @@ export function useRemuxWorkflow() {
     () => initialWorkflow?.currentJobId ?? null
   );
   const currentWorkflowJobIdRef = useRef<string | null>(currentWorkflowJobId);
+
+  const text = getMessages(locale);
+  const latestMessagesRef = useRef(text);
+  latestMessagesRef.current = text;
+  const selectedSource = sources.find((source) => source.id === selectedSourceId) ?? null;
+  const currentStep: WorkflowStep = authStatus === 'authenticated' ? step : 'login';
+  const fallbackTitle = draft?.title || parsedBDInfo?.discTitle || selectedSource?.name || 'Untitled';
+  const filenamePreview = draft ? buildFilenamePreview(draft, fallbackTitle) : '';
+  const effectiveOutputFilename = filenameEdited ? outputFilename : filenamePreview;
+  const outputPath = `${draft?.outputDir || sessionOutputDir || '/remux'}/${effectiveOutputFilename}`;
+  const layoutContext = {
+    source: selectedSource?.name || text.layout.pendingValue,
+    playlist: parsedBDInfo?.playlistName || text.layout.pendingValue,
+    output: effectiveOutputFilename || text.layout.pendingValue,
+    task: currentJob
+      ? text.status[currentJob.status]
+      : authStatus === 'authenticated'
+        ? text.layout.readyState
+        : text.layout.lockedState,
+  };
+
   const latestWorkflowStateRef = useRef<PersistedWorkflowState>({
     step,
     sources,
@@ -71,7 +94,7 @@ export function useRemuxWorkflow() {
     parsedBDInfo,
     draft,
     filenamePreview,
-    outputFilename,
+    outputFilename: effectiveOutputFilename,
     filenameEdited,
     currentJobId: currentWorkflowJobId,
   });
@@ -83,38 +106,24 @@ export function useRemuxWorkflow() {
     parsedBDInfo,
     draft,
     filenamePreview,
-    outputFilename,
+    outputFilename: effectiveOutputFilename,
     filenameEdited,
     currentJobId: currentWorkflowJobId,
   };
+
   const currentJobSnapshotRequestRef = useRef(0);
+  const currentLogJobIdRef = useRef<string | null>(null);
+  const currentLogOffsetRef = useRef(0);
+  const currentLogTextRef = useRef('');
   const armedCompletionJobIdRef = useRef<string | null>(null);
   const alertedCompletionJobIdRef = useRef<string | null>(null);
   const previousSeenJobIdRef = useRef<string | null>(null);
   const previousSeenJobStatusRef = useRef<Job['status'] | null>(null);
   const completionAlertGenerationRef = useRef(0);
 
-  const text = getMessages(locale);
-  const latestMessagesRef = useRef(text);
-  latestMessagesRef.current = text;
-  const selectedSource = sources.find((source) => source.id === selectedSourceId) ?? null;
-  const currentStep = token ? step : 'login';
-  const fallbackTitle = draft?.title || parsedBDInfo?.discTitle || selectedSource?.name || 'Untitled';
-  const outputPath = `${draft?.outputDir || '/output'}/${outputFilename || filenamePreview}`;
-  const layoutContext = {
-    source: selectedSource?.name || text.layout.pendingValue,
-    playlist: parsedBDInfo?.playlistName || text.layout.pendingValue,
-    output: outputFilename || filenamePreview || text.layout.pendingValue,
-    task: currentJob ? text.status[currentJob.status] : token ? text.layout.readyState : text.layout.lockedState,
-  };
-
   useEffect(() => {
     saveStoredLocale(locale);
   }, [locale]);
-
-  useEffect(() => {
-    saveStoredToken(token);
-  }, [token]);
 
   const resetCompletionAlertState = () => {
     completionAlertGenerationRef.current += 1;
@@ -124,9 +133,14 @@ export function useRemuxWorkflow() {
     previousSeenJobStatusRef.current = null;
   };
 
+  const resetLogRefs = () => {
+    currentLogJobIdRef.current = null;
+    currentLogOffsetRef.current = 0;
+    currentLogTextRef.current = '';
+  };
+
   const persistWorkflowState = (jobId: string | null) => {
-    if (!token) {
-      saveStoredWorkflowState(null);
+    if (authStatusRef.current !== 'authenticated') {
       return;
     }
     saveStoredWorkflowState({
@@ -142,8 +156,27 @@ export function useRemuxWorkflow() {
   };
 
   useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return;
+    }
     persistWorkflowState(currentWorkflowJobId);
-  }, [token, step, sources, selectedSourceId, bdinfoText, parsedBDInfo, draft, filenamePreview, outputFilename, filenameEdited, currentWorkflowJobId]);
+  }, [
+    authStatus,
+    step,
+    sources,
+    selectedSourceId,
+    bdinfoText,
+    parsedBDInfo,
+    draft,
+    filenamePreview,
+    effectiveOutputFilename,
+    filenameEdited,
+    currentWorkflowJobId,
+  ]);
+
+  const invalidateCurrentJobSnapshots = () => {
+    currentJobSnapshotRequestRef.current += 1;
+  };
 
   const clearInactiveCurrentJobSnapshot = (force = false) => {
     if (!force && currentJob?.status === 'running') {
@@ -151,6 +184,7 @@ export function useRemuxWorkflow() {
     }
     invalidateCurrentJobSnapshots();
     resetCompletionAlertState();
+    resetLogRefs();
     trackCurrentWorkflowJob(null);
     setCurrentJob(null);
     setCurrentJobLog('');
@@ -164,7 +198,6 @@ export function useRemuxWorkflow() {
     setParsedBDInfo(null);
     setBdinfoError(null);
     setDraft(null);
-    setFilenamePreview('');
     setOutputFilename('');
     setFilenameEdited(false);
     setSubmittingJob(false);
@@ -173,56 +206,174 @@ export function useRemuxWorkflow() {
   };
 
   const handleUnauthorized = () => {
+    authStatusRef.current = 'unauthenticated';
     resetWorkflowState();
+    saveStoredWorkflowState(null);
     setSources([]);
     setLoginError(null);
-    setToken(null);
+    setAuthStatus('unauthenticated');
     setStep('login');
   };
 
-  const invalidateCurrentJobSnapshots = () => {
-    currentJobSnapshotRequestRef.current += 1;
+  const loadCurrentJobSnapshot = async ({ resetLog = false }: { resetLog?: boolean } = {}) => {
+    const requestId = currentJobSnapshotRequestRef.current + 1;
+    currentJobSnapshotRequestRef.current = requestId;
+    const params =
+      !resetLog && currentLogJobIdRef.current
+        ? { logJobId: currentLogJobIdRef.current, logOffset: currentLogOffsetRef.current }
+        : undefined;
+    const snapshot = await api.currentJob(params);
+    return { requestId, snapshot };
   };
 
-  useEffect(() => {
-    if (!draft) {
-      setFilenamePreview('');
-      return;
+  const applyCurrentJobSnapshot = ({
+    requestId,
+    snapshot,
+  }: {
+    requestId: number;
+    snapshot: CurrentJobSnapshot;
+  }) => {
+    if (requestId !== currentJobSnapshotRequestRef.current) {
+      return false;
     }
 
+    const nextJob = snapshot.job;
+    const previousJobId = previousSeenJobIdRef.current;
+    const previousJobStatus = previousSeenJobStatusRef.current;
+    const nextJobId = nextJob?.id ?? null;
+    const nextJobStatus = nextJob?.status ?? null;
+
+    if (!nextJob) {
+      resetLogRefs();
+      if (currentWorkflowJobIdRef.current !== null) {
+        trackCurrentWorkflowJob(null);
+      }
+      previousSeenJobIdRef.current = null;
+      previousSeenJobStatusRef.current = null;
+      setCurrentJob(null);
+      setCurrentJobLog('');
+      return true;
+    }
+
+    if (nextJob.status === 'running') {
+      trackCurrentWorkflowJob(nextJob.id);
+    } else if (currentWorkflowJobIdRef.current !== nextJob.id) {
+      resetLogRefs();
+      trackCurrentWorkflowJob(null);
+      previousSeenJobIdRef.current = null;
+      previousSeenJobStatusRef.current = null;
+      setCurrentJob(null);
+      setCurrentJobLog('');
+      return true;
+    }
+
+    const nextLog =
+      snapshot.logReset || currentLogJobIdRef.current !== nextJob.id
+        ? snapshot.logChunk
+        : currentLogTextRef.current + snapshot.logChunk;
+    currentLogJobIdRef.current = nextJob.id;
+    currentLogOffsetRef.current = snapshot.nextLogOffset;
+    currentLogTextRef.current = nextLog;
+
+    if (
+      armedCompletionJobIdRef.current === nextJob.id &&
+      alertedCompletionJobIdRef.current !== nextJob.id &&
+      previousJobId === nextJob.id &&
+      previousJobStatus === 'running' &&
+      nextJob.status === 'succeeded'
+    ) {
+      alertedCompletionJobIdRef.current = nextJob.id;
+      const completionAlertGeneration = completionAlertGenerationRef.current;
+      void playRemuxCompletionChime().catch(() => undefined);
+      if (
+        completionAlertGenerationRef.current !== completionAlertGeneration ||
+        alertedCompletionJobIdRef.current !== nextJob.id
+      ) {
+        return false;
+      }
+      const latestMessages = latestMessagesRef.current;
+      showRemuxCompletionNotification({
+        title: latestMessages.review.remuxCompletedNotificationTitle,
+        body: latestMessages.review.remuxCompletedNotificationBody(nextJob.outputName),
+      });
+    }
+
+    previousSeenJobIdRef.current = nextJobId;
+    previousSeenJobStatusRef.current = nextJobStatus;
+    setCurrentJob(nextJob);
+    setCurrentJobLog(nextLog);
+    return true;
+  };
+
+  const refreshCurrentJob = async ({ resetLog = false }: { resetLog?: boolean } = {}) => {
+    try {
+      const result = await loadCurrentJobSnapshot({ resetLog });
+      applyCurrentJobSnapshot(result);
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+    }
+  };
+
+  const refreshCurrentJobRef = useRef(refreshCurrentJob);
+  refreshCurrentJobRef.current = refreshCurrentJob;
+
+  useEffect(() => {
     let cancelled = false;
-    const refreshFilename = async () => {
+    const bootstrapSession = async () => {
       try {
-        const suggested = await api.previewFilename(draft, fallbackTitle, token ?? undefined);
+        const session = await api.getSession();
         if (cancelled) {
           return;
         }
-        setFilenamePreview(suggested);
-        if (!filenameEdited) {
-          setOutputFilename(suggested);
-        }
-      } catch (error) {
-        if (cancelled) {
+        if (!session.authenticated) {
+          handleUnauthorized();
           return;
         }
-        if (error instanceof UnauthorizedError) {
+        authStatusRef.current = 'authenticated';
+        setSessionOutputDir(session.outputDir || '/remux');
+        setAuthStatus('authenticated');
+        await refreshCurrentJobRef.current({ resetLog: true });
+      } catch {
+        if (!cancelled) {
           handleUnauthorized();
         }
       }
     };
-    void refreshFilename();
+    void bootstrapSession();
 
     return () => {
       cancelled = true;
     };
-  }, [draft, fallbackTitle, filenameEdited, token]);
+  }, []);
+
+  const isJobRunning = currentJob?.status === 'running';
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !isJobRunning || submittingJob || stoppingJob) {
+      return;
+    }
+
+    const interval = window.setInterval(() => {
+      void refreshCurrentJobRef.current();
+    }, 1500);
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [authStatus, isJobRunning, submittingJob, stoppingJob]);
 
   const handleLogin = async (password: string) => {
     try {
-      const loginResult = await api.login(password);
+      const session = await api.login(password);
       setLoginError(null);
-      setToken(loginResult.token);
+      authStatusRef.current = 'authenticated';
+      setSessionOutputDir(session.outputDir || '/remux');
+      setAuthStatus('authenticated');
       setStep('scan');
+      void refreshCurrentJob({ resetLog: true });
     } catch (error) {
       setLoginError(error instanceof Error ? error.message : text.app.loginFailed);
     }
@@ -232,7 +383,7 @@ export function useRemuxWorkflow() {
     setScanning(true);
     setScanError(null);
     try {
-      const scannedSources = await api.scanSources(token ?? undefined);
+      const scannedSources = await api.listSources();
       setSources(scannedSources);
       if (scannedSources.length === 0) {
         setSelectedSourceId(null);
@@ -269,7 +420,6 @@ export function useRemuxWorkflow() {
     setBdinfoError(null);
     setDraft(null);
     setOutputFilename('');
-    setFilenamePreview('');
     setFilenameEdited(false);
   };
 
@@ -281,14 +431,12 @@ export function useRemuxWorkflow() {
     setParsingBDInfo(true);
     setBdinfoError(null);
     try {
-      const resolved = await api.resolveSource(selectedSource, bdinfoText, token ?? undefined);
-      const nextDraft = normalizeDraft(resolved.draft);
+      const resolved = await api.resolveSource(selectedSource.id, bdinfoText);
+      const nextDraft = normalizeDraft(resolved.draft, sessionOutputDir);
       const parsed = resolved.bdinfo;
-      const localPreview = buildFilenamePreview(nextDraft, parsed.discTitle || selectedSource.name);
       setParsedBDInfo(parsed);
       setDraft(nextDraft);
-      setFilenamePreview(localPreview);
-      setOutputFilename(localPreview);
+      setOutputFilename('');
       setFilenameEdited(false);
       setStep('editor');
     } catch (error) {
@@ -302,117 +450,12 @@ export function useRemuxWorkflow() {
     }
   };
 
-  const loadCurrentJobSnapshot = async () => {
-    const requestId = currentJobSnapshotRequestRef.current + 1;
-    currentJobSnapshotRequestRef.current = requestId;
-    const nextJob = await api.currentJob(token ?? undefined);
-    if (!nextJob) {
-      return { requestId, nextJob, nextLog: '' };
-    }
-    let nextLog = await api.currentJobLog(token ?? undefined);
-    if (nextJob.status !== 'running') {
-      nextLog = await api.currentJobLog(token ?? undefined);
-    }
-    return { requestId, nextJob, nextLog: nextJob ? nextLog : '' };
-  };
-
-  const applyCurrentJobSnapshot = ({
-    requestId,
-    nextJob,
-    nextLog,
-  }: {
-    requestId: number;
-    nextJob: Job | null;
-    nextLog: string;
-  }) => {
-    if (requestId !== currentJobSnapshotRequestRef.current) {
-      return false;
-    }
-
-    const previousJobId = previousSeenJobIdRef.current;
-    const previousJobStatus = previousSeenJobStatusRef.current;
-    const nextJobId = nextJob?.id ?? null;
-    const nextJobStatus = nextJob?.status ?? null;
-
-    if (nextJob?.status === 'running') {
-      trackCurrentWorkflowJob(nextJob.id);
-    } else if (nextJob && currentWorkflowJobIdRef.current !== nextJob.id) {
-      trackCurrentWorkflowJob(null);
-      setCurrentJob(null);
-      setCurrentJobLog('');
-      return true;
-    }
-
-    if (
-      nextJob &&
-      armedCompletionJobIdRef.current === nextJob.id &&
-      alertedCompletionJobIdRef.current !== nextJob.id &&
-      previousJobId === nextJob.id &&
-      previousJobStatus === 'running' &&
-      nextJob.status === 'succeeded'
-    ) {
-      alertedCompletionJobIdRef.current = nextJob.id;
-      const completionAlertGeneration = completionAlertGenerationRef.current;
-      void playRemuxCompletionChime().catch(() => undefined);
-      if (
-        completionAlertGenerationRef.current !== completionAlertGeneration ||
-        alertedCompletionJobIdRef.current !== nextJob.id
-      ) {
-        return false;
-      }
-      const latestMessages = latestMessagesRef.current;
-      showRemuxCompletionNotification({
-        title: latestMessages.review.remuxCompletedNotificationTitle,
-        body: latestMessages.review.remuxCompletedNotificationBody(nextJob.outputName),
-      });
-    }
-
-    previousSeenJobIdRef.current = nextJobId;
-    previousSeenJobStatusRef.current = nextJobStatus;
-    setCurrentJob(nextJob);
-    setCurrentJobLog(nextLog);
-    return true;
-  };
-
-  const refreshCurrentJob = async () => {
-    try {
-      const snapshot = await loadCurrentJobSnapshot();
-      applyCurrentJobSnapshot(snapshot);
-    } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        handleUnauthorized();
-        return;
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (!token) {
-      return;
-    }
-    void refreshCurrentJob();
-  }, [token]);
-
-  useEffect(() => {
-    if (!currentJob || currentJob.status !== 'running' || submittingJob || stoppingJob) {
-      return;
-    }
-
-    const interval = window.setInterval(() => {
-      void refreshCurrentJob();
-    }, 1500);
-
-    return () => {
-      window.clearInterval(interval);
-    };
-  }, [currentJob, submittingJob, stoppingJob, token]);
-
   const handleSubmitJob = async () => {
     if (!selectedSource || !parsedBDInfo || !draft) {
       return;
     }
 
-    const finalFilename = (outputFilename || filenamePreview).trim();
+    const finalFilename = effectiveOutputFilename.trim();
     if (!finalFilename) {
       return;
     }
@@ -426,19 +469,22 @@ export function useRemuxWorkflow() {
     setSubmitError(null);
     setCurrentJob(null);
     setCurrentJobLog('');
+    resetLogRefs();
     void prepareRemuxCompletionAlerts().catch(() => undefined);
     try {
-      const startedJob = await api.submitJob(
-        {
-          source: selectedSource,
-          bdinfo: parsedBDInfo,
-          draft,
-          outputFilename: finalFilename,
-          outputPath: `${draft.outputDir || '/output'}/${finalFilename}`,
-        },
-        token ?? undefined
-      );
+      const startedJob = await api.submitJob({
+        sourceId: selectedSource.id,
+        playlistName: draft.playlistName || parsedBDInfo.playlistName,
+        outputFilename: finalFilename,
+        title: fallbackTitle,
+        video: draft.video,
+        audio: draft.audio,
+        subtitles: draft.subtitles,
+      });
       trackCurrentWorkflowJob(startedJob.id);
+      currentLogJobIdRef.current = startedJob.id;
+      currentLogOffsetRef.current = 0;
+      currentLogTextRef.current = '';
       armedCompletionJobIdRef.current = startedJob.id;
       alertedCompletionJobIdRef.current = null;
       previousSeenJobIdRef.current = startedJob.id;
@@ -447,9 +493,9 @@ export function useRemuxWorkflow() {
       setCurrentJobLog('');
       setStep('review');
 
-      const snapshot = await loadCurrentJobSnapshot();
-      if (snapshot.nextJob && snapshot.nextJob.id === startedJob.id) {
-        applyCurrentJobSnapshot(snapshot);
+      const result = await loadCurrentJobSnapshot({ resetLog: true });
+      if (result.snapshot.job && result.snapshot.job.id === startedJob.id) {
+        applyCurrentJobSnapshot(result);
       }
     } catch (error) {
       if (error instanceof UnauthorizedError) {
@@ -471,18 +517,18 @@ export function useRemuxWorkflow() {
     setStoppingJob(true);
     setSubmitError(null);
     try {
-      await api.stopCurrentJob(token ?? undefined);
-      const snapshot = await loadCurrentJobSnapshot();
-      applyCurrentJobSnapshot(snapshot);
+      await api.stopCurrentJob();
+      const result = await loadCurrentJobSnapshot();
+      applyCurrentJobSnapshot(result);
     } catch (error) {
       if (error instanceof UnauthorizedError) {
         handleUnauthorized();
         return;
       }
       try {
-        const snapshot = await loadCurrentJobSnapshot();
-        const applied = applyCurrentJobSnapshot(snapshot);
-        if (applied && snapshot.nextJob && snapshot.nextJob.status !== 'running') {
+        const result = await loadCurrentJobSnapshot();
+        const applied = applyCurrentJobSnapshot(result);
+        if (applied && result.snapshot.job && result.snapshot.job.status !== 'running') {
           setSubmitError(null);
           return;
         }
@@ -502,7 +548,7 @@ export function useRemuxWorkflow() {
     locale,
     step,
     currentStep,
-    token,
+    authStatus,
     sources,
     selectedSourceId,
     selectedSource,
@@ -515,7 +561,7 @@ export function useRemuxWorkflow() {
     parsingBDInfo,
     draft,
     filenamePreview,
-    outputFilename,
+    outputFilename: effectiveOutputFilename,
     submittingJob,
     stoppingJob,
     submitError,
@@ -531,7 +577,7 @@ export function useRemuxWorkflow() {
       setOutputFilename(value);
     },
     updateDraft: (nextDraft: Draft) => {
-      setDraft(normalizeDraft(nextDraft));
+      setDraft(normalizeDraft(nextDraft, sessionOutputDir));
     },
     handleLogin,
     handleScan,

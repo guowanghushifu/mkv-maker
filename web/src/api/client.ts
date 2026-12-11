@@ -1,22 +1,12 @@
 import type {
+  CreateJobRequest,
+  CurrentJobSnapshot,
   Draft,
-  DraftTrack,
   Job,
   ParsedBDInfo,
+  SessionInfo,
   SourceEntry,
 } from './types';
-
-type SubmitJobRequest = {
-  source: SourceEntry;
-  bdinfo: ParsedBDInfo;
-  draft: Draft;
-  outputFilename: string;
-  outputPath: string;
-};
-type ResolveSourceResponse = Draft & {
-  bdinfo?: ParsedBDInfo;
-};
-const sanitizeCharsPattern = /[<>:"/\\|?*\x00-\x1f]/g;
 
 export class UnauthorizedError extends Error {
   constructor() {
@@ -28,94 +18,11 @@ export class UnauthorizedError extends Error {
 type APIErrorBody = {
   message?: string;
   error?: {
+    code?: string;
     message?: string;
+    path?: string;
   } | string;
 };
-
-function normalizeCodecLabel(value: string): string {
-  return value
-    .replace(/[\[\]]/g, ' ')
-    .replace(/_/g, '.')
-    .replace(/\s+/g, '.')
-    .replace(/[^A-Za-z0-9().+-]/g, '')
-    .replace(/\.+/g, '.')
-    .replace(/^\.+|\.+$/g, '');
-}
-
-
-function sanitizeFilename(name: string): string {
-  return name
-    .replace(/_/g, '.')
-    .replace(sanitizeCharsPattern, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\.+/g, '.')
-    .trim();
-}
-
-function buildHDRLabel(hdrType: string | undefined, dvMergeEnabled: boolean | undefined): string {
-  const hdr = (hdrType || '').toUpperCase();
-  if (dvMergeEnabled || hdr.includes('DV')) {
-    return 'DV.HDR';
-  }
-  if (hdr.includes('HDR')) {
-    return 'HDR';
-  }
-  return '';
-}
-
-export function buildFilenamePreview(draft: Draft, fallbackTitle: string): string {
-  const title = (draft.title || fallbackTitle || 'Untitled').trim();
-  const resolution = (draft.video.resolution || '').trim();
-  const videoCodec = normalizeCodecLabel(draft.video.codec || 'UnknownVideo');
-  const hdr = buildHDRLabel(draft.video.hdrType, draft.dvMergeEnabled);
-  const defaultAudio =
-    draft.audio.find((track) => track.selected && track.default) ||
-    draft.audio.find((track) => track.selected) ||
-    draft.audio[0];
-  const defaultAudioCodec = (defaultAudio?.codecLabel || 'UnknownAudio').trim() || 'UnknownAudio';
-
-  const left = [title, resolution].filter(Boolean).join(' - ');
-  const parts = [left, 'BluRay', hdr, videoCodec, defaultAudioCodec].filter(
-    (part) => part.trim().length > 0
-  );
-  return `${sanitizeFilename(parts.join('.'))}.mkv`;
-}
-
-function makeTrack(idPrefix: string, name: string, index: number, isDefault: boolean): DraftTrack {
-  return {
-    id: `${idPrefix}${index + 1}`,
-    sourceIndex: index,
-    name,
-    language: 'eng',
-    codecLabel: normalizeCodecLabel(name),
-    selected: true,
-    default: isDefault,
-  };
-}
-
-async function requestJSON<T>(url: string, init?: RequestInit, token?: string): Promise<T> {
-  void token;
-  const headers = new Headers(init?.headers);
-  headers.set('Content-Type', 'application/json');
-
-  const response = await fetch(url, {
-    ...init,
-    headers,
-  });
-
-  if (response.status === 401) {
-    throw new UnauthorizedError();
-  }
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return (await response.json()) as T;
-}
 
 function messageFromErrorBody(body: unknown): string | null {
   if (!body || typeof body !== 'object') {
@@ -159,149 +66,92 @@ async function readErrorMessage(response: Response): Promise<string> {
   return raw;
 }
 
-function normalizeJob(partial: Partial<Job>): Job {
-  return {
-    id: partial.id || `job-${Date.now()}`,
-    sourceName: partial.sourceName || 'Unknown Source',
-    outputName: partial.outputName || 'pending.mkv',
-    outputPath: partial.outputPath || '/output/pending.mkv',
-    playlistName: partial.playlistName || 'unknown',
-    createdAt: partial.createdAt || new Date().toISOString(),
-    status: partial.status || 'running',
-    progressPercent: partial.progressPercent,
-    commandPreview: partial.commandPreview,
-    message: partial.message,
-  };
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers = new Headers(options?.headers);
+  if (options?.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const response = await fetch(url, {
+    ...options,
+    credentials: 'same-origin',
+    headers,
+  });
+
+  if (response.status === 401) {
+    throw new UnauthorizedError();
+  }
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response));
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  const text = await response.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }
 
 export function createApiClient(basePath = '/api') {
   return {
-    async login(password: string): Promise<{ token: string }> {
-      await requestJSON<void>(`${basePath}/login`, {
+    async login(password: string): Promise<SessionInfo> {
+      return await request<SessionInfo>(`${basePath}/login`, {
         method: 'POST',
         body: JSON.stringify({ password }),
       });
-      return { token: 'session' };
     },
 
-    async scanSources(token?: string): Promise<SourceEntry[]> {
-      return await requestJSON<SourceEntry[]>(`${basePath}/sources/scan`, { method: 'POST' }, token);
+    async getSession(): Promise<SessionInfo> {
+      return await request<SessionInfo>(`${basePath}/session`, {
+        method: 'GET',
+      });
+    },
+
+    async listSources(): Promise<SourceEntry[]> {
+      return await request<SourceEntry[]>(`${basePath}/sources`, {
+        method: 'GET',
+      });
     },
 
     async resolveSource(
-      source: SourceEntry,
-      rawText: string,
-      token?: string
+      sourceId: string,
+      rawText: string
     ): Promise<{ draft: Draft; bdinfo: ParsedBDInfo }> {
-      const response = await requestJSON<ResolveSourceResponse>(
-        `${basePath}/sources/${source.id}/resolve`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ sourceId: source.id, rawText }),
-        },
-        token
-      );
-      const { bdinfo, ...draft } = response;
-      return {
-        draft,
-        bdinfo: bdinfo ?? {
-          playlistName: draft.playlistName || '',
-          discTitle: draft.title,
-          audioLabels: [],
-          subtitleLabels: [],
-          rawText,
-        },
-      };
+      return await request<{ draft: Draft; bdinfo: ParsedBDInfo }>(`${basePath}/sources/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ sourceId, rawText }),
+      });
     },
 
-    async previewFilename(draft: Draft, fallbackTitle: string, token?: string): Promise<string> {
-      const response = await requestJSON<{ filename: string }>(
-        `${basePath}/drafts/preview-filename`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            title: draft.title || fallbackTitle,
-            outputPath: draft.outputDir || '/output',
-            enableDV: Boolean(draft.dvMergeEnabled),
-            video: {
-              name: draft.video.name,
-              resolution: draft.video.resolution,
-              codec: draft.video.codec,
-              hdrType: draft.video.hdrType || '',
-            },
-            audio: draft.audio
-              .filter((track) => track.selected)
-              .map((track) => ({
-                id: track.id,
-                name: track.name,
-                language: track.language,
-                codecLabel: track.codecLabel || '',
-                default: track.default,
-                selected: track.selected,
-              })),
-          }),
-        },
-        token
-      );
-      return response.filename;
+    async submitJob(payload: CreateJobRequest): Promise<Job> {
+      return await request<Job>(`${basePath}/jobs`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
     },
 
-    async submitJob(payload: SubmitJobRequest, token?: string): Promise<Job> {
-      return await requestJSON<Job>(
-        `${basePath}/jobs`,
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        },
-        token
-      );
+    async currentJob(params?: { logJobId?: string; logOffset?: number }): Promise<CurrentJobSnapshot> {
+      const search = new URLSearchParams();
+      if (params?.logJobId) {
+        search.set('logJobId', params.logJobId);
+      }
+      if (typeof params?.logOffset === 'number') {
+        search.set('logOffset', String(params.logOffset));
+      }
+      const query = search.toString();
+      const url = query ? `${basePath}/jobs/current?${query}` : `${basePath}/jobs/current`;
+      return await request<CurrentJobSnapshot>(url, {
+        method: 'GET',
+      });
     },
 
-    async stopCurrentJob(token?: string): Promise<void> {
-      void token;
-      const response = await fetch(`${basePath}/jobs/current/stop`, {
+    async stopCurrentJob(): Promise<void> {
+      await request<void>(`${basePath}/jobs/current/stop`, {
         method: 'POST',
       });
-      if (response.status === 401) {
-        throw new UnauthorizedError();
-      }
-      if (!response.ok) {
-        throw new Error(await readErrorMessage(response));
-      }
-    },
-
-    async currentJob(token?: string): Promise<Job | null> {
-      void token;
-      const response = await fetch(`${basePath}/jobs/current`, {
-        method: 'GET',
-      });
-      if (response.status === 401) {
-        throw new UnauthorizedError();
-      }
-      if (response.status === 404) {
-        return null;
-      }
-      if (!response.ok) {
-        throw new Error(await readErrorMessage(response));
-      }
-      return normalizeJob((await response.json()) as Partial<Job>);
-    },
-
-    async currentJobLog(token?: string): Promise<string> {
-      void token;
-      const response = await fetch(`${basePath}/jobs/current/log`, {
-        method: 'GET',
-      });
-      if (response.status === 401) {
-        throw new UnauthorizedError();
-      }
-      if (response.status === 404) {
-        return '';
-      }
-      if (!response.ok) {
-        throw new Error(await readErrorMessage(response));
-      }
-      return await response.text();
     },
   };
 }

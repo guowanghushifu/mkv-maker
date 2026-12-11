@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 )
 
 func decodeJSONBodyLimited(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
@@ -13,10 +15,10 @@ func decodeJSONBodyLimited(w http.ResponseWriter, r *http.Request, limit int64, 
 	if err := dec.Decode(dst); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			apierror.Write(w, http.StatusRequestEntityTooLarge, "request_too_large", "request too large")
 			return false
 		}
-		http.Error(w, "invalid request", http.StatusBadRequest)
+		apierror.Write(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return false
 	}
 

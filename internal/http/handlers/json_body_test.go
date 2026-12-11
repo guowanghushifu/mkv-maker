@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 )
 
 func TestDecodeJSONBodyLimitedRejectsOversizedPayload(t *testing.T) {
@@ -20,5 +23,43 @@ func TestDecodeJSONBodyLimitedRejectsOversizedPayload(t *testing.T) {
 	}
 	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413, got %d", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json content type, got %q", ct)
+	}
+
+	var errResp apierror.Response
+	if err := json.NewDecoder(w.Body).Decode(&errResp); err != nil {
+		t.Fatalf("failed to decode JSON error response: %v", err)
+	}
+	if errResp.Error.Code != "request_too_large" || errResp.Error.Message != "request too large" {
+		t.Fatalf("unexpected error payload %+v", errResp)
+	}
+}
+
+func TestDecodeJSONBodyLimitedRejectsMalformedJSONWithStructuredError(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(`{bad`))
+	w := httptest.NewRecorder()
+
+	var body struct {
+		RawText string `json:"rawText"`
+	}
+	ok := decodeJSONBodyLimited(w, req, 1024, &body)
+	if ok {
+		t.Fatal("expected malformed payload to be rejected")
+	}
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json content type, got %q", ct)
+	}
+
+	var errResp apierror.Response
+	if err := json.NewDecoder(w.Body).Decode(&errResp); err != nil {
+		t.Fatalf("failed to decode JSON error response: %v", err)
+	}
+	if errResp.Error.Code != "invalid_request" || errResp.Error.Message != "invalid request" {
+		t.Fatalf("unexpected error payload %+v", errResp)
 	}
 }

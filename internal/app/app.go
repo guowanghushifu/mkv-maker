@@ -43,12 +43,9 @@ func New(cfg config.Config) (*App, error) {
 	authHandler := &handlers.AuthHandler{
 		AppPassword:   cfg.AppPassword,
 		Auth:          cookieAuth,
+		OutputDir:     cfg.OutputDir,
 		SessionMaxAge: cfg.SessionMaxAge,
 		SessionSecure: cfg.SessionCookieSecure,
-	}
-	configHandler := &handlers.ConfigHandler{
-		InputDir:  cfg.InputDir,
-		OutputDir: cfg.OutputDir,
 	}
 	makeMKVExpireDate := cfg.EffectiveMakeMKVExpireDate()
 	playlistInspector := handlers.MakeMKVPlaylistInspector{ExpireDate: makeMKVExpireDate}
@@ -58,7 +55,6 @@ func New(cfg config.Config) (*App, error) {
 		scanner,
 		playlistInspector,
 	)
-	draftsHandler := handlers.NewDraftsHandler()
 	remuxManager := remux.NewManager()
 	remuxManager.SetMakeMKVExpireDate(makeMKVExpireDate)
 	jobsHandler := handlers.NewJobsHandler(remuxManager, cfg.InputDir, cfg.OutputDir, scanner)
@@ -66,16 +62,12 @@ func New(cfg config.Config) (*App, error) {
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		RequireAuth:     middleware.RequireAuth(cookieAuth),
 		Login:           authHandler.Login,
-		Logout:          authHandler.Logout,
-		ConfigGet:       configHandler.Get,
-		SourcesScan:     sourcesHandler.Scan,
+		Session:         authHandler.Session,
 		SourcesList:     sourcesHandler.List,
 		SourcesResolve:  sourcesHandler.Resolve,
-		DraftsPreview:   draftsHandler.PreviewFilename,
 		JobsCreate:      jobsHandler.Create,
 		JobsCurrent:     jobsHandler.Current,
 		JobsCurrentStop: jobsHandler.StopCurrent,
-		JobsCurrentLog:  jobsHandler.CurrentLog,
 	})
 
 	handler := withFrontend(router, filepath.Join("web", "dist"))

@@ -1,7 +1,6 @@
 package media
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,7 +72,7 @@ func (s *Scanner) scanDir(root, dir string, out *[]SourceEntry) error {
 				}
 
 				*out = append(*out, SourceEntry{
-					ID:         filepath.Base(path),
+					ID:         stableSourceID(root, path),
 					Name:       filepath.Base(path),
 					Path:       path,
 					Type:       SourceBDMV,
@@ -96,7 +95,7 @@ func (s *Scanner) scanDir(root, dir string, out *[]SourceEntry) error {
 			return err
 		}
 		*out = append(*out, SourceEntry{
-			ID:         stableISOID(root, path),
+			ID:         stableSourceID(root, path),
 			Name:       strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)),
 			Path:       path,
 			Type:       SourceISO,
@@ -108,15 +107,15 @@ func (s *Scanner) scanDir(root, dir string, out *[]SourceEntry) error {
 	return nil
 }
 
-func stableISOID(root, path string) string {
+func stableSourceID(root, path string) string {
 	if root != "" {
 		if rel, err := filepath.Rel(root, path); err == nil {
-			if rel != "." {
-				return url.PathEscape(filepath.ToSlash(filepath.Clean(rel)))
+			if rel != "." && rel != "" {
+				return filepath.ToSlash(filepath.Clean(rel))
 			}
 		}
 	}
-	return url.PathEscape(filepath.ToSlash(filepath.Base(path)))
+	return filepath.ToSlash(filepath.Base(path))
 }
 
 func isBDMVRoot(path string) bool {

@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { localeStorageKey, tokenStorageKey } from '../i18n';
+import { localeStorageKey } from '../i18n';
 import { useRemuxWorkflow } from '../useRemuxWorkflow';
 import { workflowStorageKey } from '../workflowState';
 
@@ -42,55 +42,80 @@ const draft = {
   outputDir: '/remux',
   dvMergeEnabled: true,
   video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
-  audio: [{ id: 'A1', sourceIndex: 0, name: 'English', language: 'eng', selected: true, default: true }],
+  audio: [
+    {
+      id: 'A1',
+      sourceIndex: 0,
+      name: 'English',
+      language: 'eng',
+      codecLabel: 'TrueHD.7.1.Atmos',
+      selected: true,
+      default: true,
+    },
+  ],
   subtitles: [{ id: 'S1', sourceIndex: 0, name: 'English', language: 'eng', selected: true, default: true }],
-  makemkv: {
-    playlistName: '00800.MPLS',
-    titleId: 0,
-  },
 };
 
+function jsonResponse(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function snapshotResponse(
+  job: Record<string, unknown> | null,
+  logChunk = '',
+  nextLogOffset = logChunk.length,
+  logReset = true
+) {
+  return jsonResponse({ job, logChunk, nextLogOffset, logReset }, 200);
+}
+
+async function flushMountWithFakeTimers() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+  });
+}
+
 function installFetchMock({
+  authenticated = true,
+  outputDir = '/remux',
   currentJob = null,
   currentLog = '',
   scanSources = [source],
 }: {
+  authenticated?: boolean;
+  outputDir?: string;
   currentJob?: Record<string, unknown> | null;
   currentLog?: string;
   scanSources?: typeof source[];
 }) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
+    const pathname = new URL(String(input), 'http://localhost').pathname;
     const method = init?.method || 'GET';
 
-    if (url.endsWith('/api/jobs/current') && method === 'GET') {
-      if (!currentJob) {
-        return new Response('', { status: 404 });
-      }
-      return new Response(JSON.stringify(currentJob), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (pathname === '/api/session' && method === 'GET') {
+      return jsonResponse(authenticated ? { authenticated: true, outputDir } : { authenticated: false });
     }
 
-    if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-      if (!currentJob) {
-        return new Response('', { status: 404 });
-      }
-      return new Response(currentLog, { status: 200 });
+    if (pathname === '/api/jobs/current' && method === 'GET') {
+      const chunk = currentJob ? currentLog : '';
+      return snapshotResponse(currentJob, chunk, chunk.length, true);
     }
 
-    if (url.endsWith('/api/sources/scan') && method === 'POST') {
-      return new Response(JSON.stringify(scanSources), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (pathname === '/api/sources' && method === 'GET') {
+      return jsonResponse(scanSources);
     }
 
     return new Response('', { status: 500 });
   });
 
   vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
 }
 
 afterEach(() => {
@@ -101,8 +126,7 @@ afterEach(() => {
 });
 
 describe('useRemuxWorkflow', () => {
-  it('hydrates workflow context from persisted state when a session exists', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
+  it('hydrates workflow context from persisted state when /api/session reports authenticated', async () => {
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -113,26 +137,28 @@ describe('useRemuxWorkflow', () => {
         bdinfoText: 'PLAYLIST REPORT',
         parsedBDInfo,
         draft,
-        filenamePreview: 'Nightcrawler - 2160p.mkv',
-        outputFilename: 'Nightcrawler - 2160p.mkv',
+        filenamePreview: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+        outputFilename: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
         filenameEdited: false,
-      }),
+      })
     );
     installFetchMock({});
 
     const { result } = renderHook(() => useRemuxWorkflow());
 
     await waitFor(() => {
+      expect(result.current.authStatus).toBe('authenticated');
       expect(result.current.currentStep).toBe('review');
       expect(result.current.layoutContext.source).toBe('Nightcrawler Disc');
       expect(result.current.layoutContext.playlist).toBe('00800.MPLS');
-      expect(result.current.layoutContext.output).toBe('Nightcrawler - 2160p.mkv');
+      expect(result.current.layoutContext.output).toBe(
+        'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv'
+      );
       expect(result.current.layoutContext.task).toBe('Ready');
     });
   });
 
   it('surfaces running job status in the layout context after polling current job', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -146,7 +172,7 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
     installFetchMock({
       currentJob: {
@@ -168,12 +194,11 @@ describe('useRemuxWorkflow', () => {
       expect(result.current.layoutContext.task).toBe('Running');
     });
     expect(JSON.parse(window.localStorage.getItem(workflowStorageKey) ?? '{}').currentJobId).toBe(
-      'job-123',
+      'job-123'
     );
   });
 
   it('does not let a delayed running snapshot overwrite newer persisted workflow edits', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -188,28 +213,20 @@ describe('useRemuxWorkflow', () => {
         outputFilename: 'Nightcrawler Original - 2160p.mkv',
         filenameEdited: true,
         currentJobId: 'job-123',
-      }),
+      })
     );
     let resolveCurrentJob: ((response: Response) => void) | null = null;
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return Promise.resolve(jsonResponse({ authenticated: true, outputDir: '/remux' }));
+      }
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         return new Promise<Response>((resolve) => {
           resolveCurrentJob = resolve;
         });
-      }
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        return Promise.resolve(new Response('[2026-03-29T12:00:00Z] remux started', { status: 200 }));
-      }
-      if (url.endsWith('/api/drafts/preview-filename') && method === 'POST') {
-        return Promise.resolve(
-          new Response(JSON.stringify({ filename: 'Nightcrawler Original - 2160p.mkv' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-        );
       }
       return Promise.resolve(new Response('', { status: 500 }));
     });
@@ -225,14 +242,14 @@ describe('useRemuxWorkflow', () => {
     });
     await waitFor(() => {
       expect(
-        JSON.parse(window.localStorage.getItem(workflowStorageKey) ?? '{}').outputFilename,
+        JSON.parse(window.localStorage.getItem(workflowStorageKey) ?? '{}').outputFilename
       ).toBe('Nightcrawler Edited - 2160p.mkv');
     });
 
     await act(async () => {
       resolveCurrentJob?.(
-        new Response(
-          JSON.stringify({
+        snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler Original - 2160p.mkv',
@@ -240,9 +257,9 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-03-29T12:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
+          },
+          '[2026-03-29T12:00:00Z] remux started'
+        )
       );
       await Promise.resolve();
     });
@@ -251,12 +268,11 @@ describe('useRemuxWorkflow', () => {
     });
 
     expect(JSON.parse(window.localStorage.getItem(workflowStorageKey) ?? '{}').outputFilename).toBe(
-      'Nightcrawler Edited - 2160p.mkv',
+      'Nightcrawler Edited - 2160p.mkv'
     );
   });
 
   it('ignores an untracked historical succeeded job on workflow restore', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -270,9 +286,9 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
-    installFetchMock({
+    const fetchMock = installFetchMock({
       currentJob: {
         id: 'job-123',
         sourceName: 'Nightcrawler Disc',
@@ -284,17 +300,14 @@ describe('useRemuxWorkflow', () => {
       },
       currentLog: '[2026-03-29T12:10:00Z] remux finished',
     });
-    const fetchMock = vi.mocked(fetch);
 
     const { result } = renderHook(() => useRemuxWorkflow());
 
     await waitFor(() => {
       expect(
-        fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/jobs/current/log')),
+        fetchMock.mock.calls.some(([input]) => String(input).includes('/api/jobs/current'))
       ).toBe(true);
-    });
-    await act(async () => {
-      await Promise.resolve();
+      expect(result.current.authStatus).toBe('authenticated');
     });
 
     expect(result.current.currentJob).toBeNull();
@@ -306,7 +319,6 @@ describe('useRemuxWorkflow', () => {
   });
 
   it('clears a persisted job id that does not match the latest terminal job', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -321,9 +333,9 @@ describe('useRemuxWorkflow', () => {
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
         currentJobId: 'job-old',
-      }),
+      })
     );
-    installFetchMock({
+    const fetchMock = installFetchMock({
       currentJob: {
         id: 'job-123',
         sourceName: 'Nightcrawler Disc',
@@ -335,25 +347,20 @@ describe('useRemuxWorkflow', () => {
       },
       currentLog: '[2026-03-29T12:10:00Z] remux finished',
     });
-    const fetchMock = vi.mocked(fetch);
 
     const { result } = renderHook(() => useRemuxWorkflow());
 
     await waitFor(() => {
       expect(
-        fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/jobs/current/log')),
+        fetchMock.mock.calls.some(([input]) => String(input).includes('/api/jobs/current'))
       ).toBe(true);
-    });
-    await act(async () => {
-      await Promise.resolve();
+      expect(JSON.parse(window.localStorage.getItem(workflowStorageKey) ?? '{}').currentJobId).toBeNull();
     });
 
     expect(result.current.currentJob).toBeNull();
-    expect(JSON.parse(window.localStorage.getItem(workflowStorageKey) ?? '{}').currentJobId).toBeNull();
   });
 
   it('restores a succeeded job tracked by the persisted workflow', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -368,7 +375,7 @@ describe('useRemuxWorkflow', () => {
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
         currentJobId: 'job-123',
-      }),
+      })
     );
     installFetchMock({
       currentJob: {
@@ -395,7 +402,6 @@ describe('useRemuxWorkflow', () => {
   });
 
   it('persists the submitted job id before a current-job snapshot is available', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -409,18 +415,21 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
     let submitted = false;
     let persistedJobIdAtSnapshotRequest: unknown;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -428,18 +437,17 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          202
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (submitted) {
           persistedJobIdAtSnapshotRequest = JSON.parse(
-            window.localStorage.getItem(workflowStorageKey) ?? '{}',
+            window.localStorage.getItem(workflowStorageKey) ?? '{}'
           ).currentJobId;
         }
-        return new Response('', { status: 404 });
+        return snapshotResponse(null);
       }
 
       return new Response('', { status: 500 });
@@ -447,9 +455,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
 
     await act(async () => {
       await result.current.handleSubmitJob();
@@ -458,13 +464,11 @@ describe('useRemuxWorkflow', () => {
     expect(result.current.currentJob?.id).toBe('job-123');
     expect(persistedJobIdAtSnapshotRequest).toBe('job-123');
     expect(JSON.parse(window.localStorage.getItem(workflowStorageKey) ?? '{}').currentJobId).toBe(
-      'job-123',
+      'job-123'
     );
   });
 
-  it('alerts once when the started remux changes from running to succeeded', async () => {
-    vi.useFakeTimers();
-    window.localStorage.setItem(tokenStorageKey, 'session');
+  it('submits slim CreateJobRequest payload without bdinfo, source, or outputPath', async () => {
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -475,61 +479,171 @@ describe('useRemuxWorkflow', () => {
         bdinfoText: 'PLAYLIST REPORT',
         parsedBDInfo,
         draft,
-        filenamePreview: 'Nightcrawler - 2160p.mkv',
-        outputFilename: 'Nightcrawler - 2160p.mkv',
+        filenamePreview: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+        outputFilename: 'CustomOutput.mkv',
+        filenameEdited: true,
+      })
+    );
+
+    let capturedSubmitBody: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname;
+      const method = init?.method || 'GET';
+
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs/current' && method === 'GET') {
+        return snapshotResponse(null);
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
+        capturedSubmitBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonResponse(
+          {
+            id: 'job-123',
+            sourceName: 'Nightcrawler Disc',
+            outputName: 'CustomOutput.mkv',
+            outputPath: '/remux/CustomOutput.mkv',
+            playlistName: '00800.MPLS',
+            createdAt: '2026-04-03T00:00:00Z',
+            status: 'running',
+          },
+          202
+        );
+      }
+      return new Response('', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
+
+    await act(async () => {
+      await result.current.handleSubmitJob();
+    });
+
+    expect(capturedSubmitBody).toEqual({
+      sourceId: 'disc-1',
+      playlistName: '00800.MPLS',
+      outputFilename: 'CustomOutput.mkv',
+      title: 'Nightcrawler',
+      video: draft.video,
+      audio: draft.audio,
+      subtitles: draft.subtitles,
+    });
+    expect('bdinfo' in (capturedSubmitBody ?? {})).toBe(false);
+    expect('source' in (capturedSubmitBody ?? {})).toBe(false);
+    expect('outputPath' in (capturedSubmitBody ?? {})).toBe(false);
+  });
+
+  it('updates filenamePreview and outputFilename synchronously on draft edits without HTTP calls', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'editor',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo,
+        draft,
+        filenamePreview: '',
+        outputFilename: '',
         filenameEdited: false,
-      }),
+      })
+    );
+    const fetchMock = installFetchMock({});
+
+    const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
+
+    const callsBeforeEdit = fetchMock.mock.calls.length;
+
+    act(() => {
+      result.current.updateDraft({ ...draft, title: 'Updated Film' });
+    });
+
+    expect(result.current.filenamePreview).toBe(
+      'Updated Film - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv'
+    );
+    expect(result.current.outputFilename).toBe(
+      'Updated Film - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv'
+    );
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeEdit);
+
+    act(() => {
+      result.current.updateOutputFilename('ManualName.mkv');
+      result.current.updateDraft({ ...draft, title: 'Ignored For Output' });
+    });
+
+    expect(result.current.filenamePreview).toBe(
+      'Ignored For Output - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv'
+    );
+    expect(result.current.outputFilename).toBe('ManualName.mkv');
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeEdit);
+  });
+
+  it('alerts once when the started remux changes from running to succeeded', async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'review',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo,
+        draft,
+        filenamePreview: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+        outputFilename: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+        filenameEdited: false,
+      })
     );
 
     let currentStatus: 'running' | 'succeeded' = 'running';
     let submitted = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
-            outputName: 'Nightcrawler - 2160p.mkv',
-            outputPath: '/remux/Nightcrawler - 2160p.mkv',
+            outputName: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+            outputPath: '/remux/Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          202
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (!submitted) {
-          return new Response('', { status: 404 });
+          return snapshotResponse(null);
         }
-        return new Response(
-          JSON.stringify({
+        const logText =
+          currentStatus === 'running'
+            ? '[2026-04-03T00:00:00Z] remux started'
+            : '[2026-04-03T00:10:00Z] remux finished';
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
-            outputName: 'Nightcrawler - 2160p.mkv',
-            outputPath: '/remux/Nightcrawler - 2160p.mkv',
+            outputName: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+            outputPath: '/remux/Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: currentStatus,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        if (!submitted) {
-          return new Response('', { status: 404 });
-        }
-        return new Response(
-          currentStatus === 'running'
-            ? '[2026-04-03T00:00:00Z] remux started'
-            : '[2026-04-03T00:10:00Z] remux finished',
-          { status: 200 },
+          },
+          logText
         );
       }
 
@@ -538,9 +652,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushMountWithFakeTimers();
 
     expect(result.current.currentJob).toBeNull();
 
@@ -551,7 +663,7 @@ describe('useRemuxWorkflow', () => {
     expect(remuxCompletionAlertMock.prepareRemuxCompletionAlerts).toHaveBeenCalledTimes(1);
     expect(result.current.currentJob?.status).toBe('running');
     expect(JSON.parse(window.localStorage.getItem(workflowStorageKey) ?? '{}').currentJobId).toBe(
-      'job-123',
+      'job-123'
     );
 
     currentStatus = 'succeeded';
@@ -565,7 +677,7 @@ describe('useRemuxWorkflow', () => {
     expect(remuxCompletionAlertMock.showRemuxCompletionNotification).toHaveBeenCalledTimes(1);
     expect(remuxCompletionAlertMock.showRemuxCompletionNotification).toHaveBeenCalledWith({
       title: 'Remux completed',
-      body: 'Output ready: Nightcrawler - 2160p.mkv',
+      body: 'Output ready: Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
     });
 
     await act(async () => {
@@ -583,9 +695,8 @@ describe('useRemuxWorkflow', () => {
       () =>
         new Promise<void>((resolve) => {
           resolveChime = resolve;
-        }),
+        })
     );
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -599,19 +710,22 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let currentStatus: 'running' | 'succeeded' = 'running';
     let submitted = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -619,17 +733,16 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          202
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (!submitted) {
-          return new Response('', { status: 404 });
+          return snapshotResponse(null);
         }
-        return new Response(
-          JSON.stringify({
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -637,20 +750,8 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: currentStatus,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        if (!submitted) {
-          return new Response('', { status: 404 });
-        }
-        return new Response(
-          currentStatus === 'running'
-            ? '[2026-04-03T00:00:00Z] remux started'
-            : '[2026-04-03T00:10:00Z] remux finished',
-          { status: 200 },
+          },
+          currentStatus === 'running' ? 'started' : 'finished'
         );
       }
 
@@ -659,9 +760,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushMountWithFakeTimers();
 
     await act(async () => {
       await result.current.handleSubmitJob();
@@ -687,7 +786,6 @@ describe('useRemuxWorkflow', () => {
 
   it('uses the latest locale copy when the remux completes after locale toggles', async () => {
     vi.useFakeTimers();
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -698,61 +796,51 @@ describe('useRemuxWorkflow', () => {
         bdinfoText: 'PLAYLIST REPORT',
         parsedBDInfo,
         draft,
-        filenamePreview: 'Nightcrawler - 2160p.mkv',
-        outputFilename: 'Nightcrawler - 2160p.mkv',
+        filenamePreview: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+        outputFilename: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let currentStatus: 'running' | 'succeeded' = 'running';
     let submitted = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
-            outputName: 'Nightcrawler - 2160p.mkv',
-            outputPath: '/remux/Nightcrawler - 2160p.mkv',
+            outputName: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+            outputPath: '/remux/Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          202
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (!submitted) {
-          return new Response('', { status: 404 });
+          return snapshotResponse(null);
         }
-        return new Response(
-          JSON.stringify({
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
-            outputName: 'Nightcrawler - 2160p.mkv',
-            outputPath: '/remux/Nightcrawler - 2160p.mkv',
+            outputName: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+            outputPath: '/remux/Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: currentStatus,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        if (!submitted) {
-          return new Response('', { status: 404 });
-        }
-        return new Response(
-          currentStatus === 'running'
-            ? '[2026-04-03T00:00:00Z] remux started'
-            : '[2026-04-03T00:10:00Z] remux finished',
-          { status: 200 },
+          },
+          currentStatus === 'running' ? 'started' : 'finished'
         );
       }
 
@@ -761,9 +849,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushMountWithFakeTimers();
 
     await act(async () => {
       await result.current.handleSubmitJob();
@@ -782,13 +868,12 @@ describe('useRemuxWorkflow', () => {
     expect(result.current.locale).toBe('zh');
     expect(remuxCompletionAlertMock.showRemuxCompletionNotification).toHaveBeenCalledWith({
       title: 'Remux 已完成',
-      body: '输出已就绪：Nightcrawler - 2160p.mkv',
+      body: '输出已就绪：Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
     });
   });
 
   it('does not alert when the started remux changes from running to failed', async () => {
     vi.useFakeTimers();
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -802,19 +887,22 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let currentStatus: 'running' | 'failed' = 'running';
     let submitted = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -822,17 +910,16 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          202
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (!submitted) {
-          return new Response('', { status: 404 });
+          return snapshotResponse(null);
         }
-        return new Response(
-          JSON.stringify({
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -841,20 +928,8 @@ describe('useRemuxWorkflow', () => {
             createdAt: '2026-04-03T00:00:00Z',
             status: currentStatus,
             message: currentStatus === 'failed' ? 'Remux failed.' : undefined,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        if (!submitted) {
-          return new Response('', { status: 404 });
-        }
-        return new Response(
-          currentStatus === 'running'
-            ? '[2026-04-03T00:00:00Z] remux started'
-            : '[2026-04-03T00:10:00Z] remux failed',
-          { status: 200 },
+          },
+          currentStatus === 'running' ? 'started' : 'failed'
         );
       }
 
@@ -863,9 +938,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushMountWithFakeTimers();
 
     expect(result.current.currentJob).toBeNull();
 
@@ -882,14 +955,12 @@ describe('useRemuxWorkflow', () => {
     });
 
     expect(result.current.currentJob?.status).toBe('failed');
-
     expect(remuxCompletionAlertMock.playRemuxCompletionChime).not.toHaveBeenCalled();
     expect(remuxCompletionAlertMock.showRemuxCompletionNotification).not.toHaveBeenCalled();
   });
 
   it('remux submission still proceeds when prepareRemuxCompletionAlerts rejects', async () => {
     remuxCompletionAlertMock.prepareRemuxCompletionAlerts.mockRejectedValueOnce(new Error('no alerts'));
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -903,18 +974,21 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let submitted = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -922,17 +996,16 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          202
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (!submitted) {
-          return new Response('', { status: 404 });
+          return snapshotResponse(null);
         }
-        return new Response(
-          JSON.stringify({
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -940,16 +1013,9 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          '[2026-04-03T00:00:00Z] remux started'
         );
-      }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        if (!submitted) {
-          return new Response('', { status: 404 });
-        }
-        return new Response('[2026-04-03T00:00:00Z] remux started', { status: 200 });
       }
 
       return new Response('', { status: 500 });
@@ -957,6 +1023,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
 
     await act(async () => {
       await result.current.handleSubmitJob();
@@ -967,7 +1034,7 @@ describe('useRemuxWorkflow', () => {
         '/api/jobs',
         expect.objectContaining({
           method: 'POST',
-        }),
+        })
       );
       expect(result.current.currentJob?.id).toBe('job-123');
       expect(result.current.currentJob?.status).toBe('running');
@@ -976,7 +1043,6 @@ describe('useRemuxWorkflow', () => {
   });
 
   it('starts alert preparation before the submit request begins', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -990,24 +1056,29 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     const callOrder: string[] = [];
+    let submitted = false;
     remuxCompletionAlertMock.prepareRemuxCompletionAlerts.mockImplementationOnce(() => {
       callOrder.push('prepare');
       return Promise.resolve();
     });
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
+        submitted = true;
         callOrder.push('submit');
         expect(callOrder).toEqual(['prepare', 'submit']);
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1015,14 +1086,16 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          202
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
+      if (pathname === '/api/jobs/current' && method === 'GET') {
+        if (!submitted) {
+          return snapshotResponse(null);
+        }
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1030,13 +1103,9 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          '[2026-04-03T00:00:00Z] remux started'
         );
-      }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        return new Response('[2026-04-03T00:00:00Z] remux started', { status: 200 });
       }
 
       return new Response('', { status: 500 });
@@ -1044,6 +1113,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
 
     await act(async () => {
       await result.current.handleSubmitJob();
@@ -1054,13 +1124,12 @@ describe('useRemuxWorkflow', () => {
       '/api/jobs',
       expect.objectContaining({
         method: 'POST',
-      }),
+      })
     );
   });
 
   it('clears armed alert state and ignores stale success snapshots after unauthorized reset', async () => {
     vi.useFakeTimers();
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1074,21 +1143,24 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let submitted = false;
     let currentJobRequests = 0;
     let resolveStaleJob: ((response: Response) => void) | null = null;
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return Promise.resolve(jsonResponse({ authenticated: true, outputDir: '/remux' }));
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
         return Promise.resolve(
-          new Response(
-            JSON.stringify({
+          jsonResponse(
+            {
               id: 'job-123',
               sourceName: 'Nightcrawler Disc',
               outputName: 'Nightcrawler - 2160p.mkv',
@@ -1096,25 +1168,23 @@ describe('useRemuxWorkflow', () => {
               playlistName: '00800.MPLS',
               createdAt: '2026-04-03T00:00:00Z',
               status: 'running',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          ),
+            },
+            202
+          )
         );
       }
-
-      if (url.endsWith('/api/jobs/current/stop') && method === 'POST') {
+      if (pathname === '/api/jobs/current/stop' && method === 'POST') {
         return Promise.resolve(new Response('', { status: 401 }));
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (!submitted) {
-          return Promise.resolve(new Response('', { status: 404 }));
+          return Promise.resolve(snapshotResponse(null));
         }
         currentJobRequests += 1;
         if (currentJobRequests === 1) {
           return Promise.resolve(
-            new Response(
-              JSON.stringify({
+            snapshotResponse(
+              {
                 id: 'job-123',
                 sourceName: 'Nightcrawler Disc',
                 outputName: 'Nightcrawler - 2160p.mkv',
@@ -1122,9 +1192,9 @@ describe('useRemuxWorkflow', () => {
                 playlistName: '00800.MPLS',
                 createdAt: '2026-04-03T00:00:00Z',
                 status: 'running',
-              }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            ),
+              },
+              '[2026-04-03T00:00:00Z] remux started'
+            )
           );
         }
         return new Promise((resolve) => {
@@ -1132,23 +1202,12 @@ describe('useRemuxWorkflow', () => {
         });
       }
 
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        if (!submitted) {
-          return Promise.resolve(new Response('', { status: 404 }));
-        }
-        return Promise.resolve(
-          new Response('[2026-04-03T00:00:00Z] remux started', { status: 200 }),
-        );
-      }
-
       return Promise.resolve(new Response('', { status: 500 }));
     });
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushMountWithFakeTimers();
 
     await act(async () => {
       await result.current.handleSubmitJob();
@@ -1164,13 +1223,13 @@ describe('useRemuxWorkflow', () => {
       await result.current.handleStopCurrentJob();
     });
 
-    expect(result.current.token).toBeNull();
+    expect(result.current.authStatus).toBe('unauthenticated');
     expect(result.current.currentStep).toBe('login');
 
     await act(async () => {
       resolveStaleJob?.(
-        new Response(
-          JSON.stringify({
+        snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1178,9 +1237,9 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'succeeded',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
+          },
+          'done'
+        )
       );
       await Promise.resolve();
     });
@@ -1192,7 +1251,6 @@ describe('useRemuxWorkflow', () => {
 
   it('clears armed alert state and invalidates stale snapshots when starting the next remux', async () => {
     vi.useFakeTimers();
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1206,21 +1264,24 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let submitted = false;
     let currentJobRequests = 0;
     let resolveStaleJob: ((response: Response) => void) | null = null;
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return Promise.resolve(jsonResponse({ authenticated: true, outputDir: '/remux' }));
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
         return Promise.resolve(
-          new Response(
-            JSON.stringify({
+          jsonResponse(
+            {
               id: 'job-123',
               sourceName: 'Nightcrawler Disc',
               outputName: 'Nightcrawler - 2160p.mkv',
@@ -1228,21 +1289,20 @@ describe('useRemuxWorkflow', () => {
               playlistName: '00800.MPLS',
               createdAt: '2026-04-03T00:00:00Z',
               status: 'running',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          ),
+            },
+            202
+          )
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (!submitted) {
-          return Promise.resolve(new Response('', { status: 404 }));
+          return Promise.resolve(snapshotResponse(null));
         }
         currentJobRequests += 1;
         if (currentJobRequests === 1) {
           return Promise.resolve(
-            new Response(
-              JSON.stringify({
+            snapshotResponse(
+              {
                 id: 'job-123',
                 sourceName: 'Nightcrawler Disc',
                 outputName: 'Nightcrawler - 2160p.mkv',
@@ -1250,30 +1310,17 @@ describe('useRemuxWorkflow', () => {
                 playlistName: '00800.MPLS',
                 createdAt: '2026-04-03T00:00:00Z',
                 status: 'running',
-              }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            ),
+              },
+              '[2026-04-03T00:00:00Z] remux started'
+            )
           );
         }
         return new Promise((resolve) => {
           resolveStaleJob = resolve;
         });
       }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        if (!submitted) {
-          return Promise.resolve(new Response('', { status: 404 }));
-        }
-        return Promise.resolve(new Response('[2026-04-03T00:00:00Z] remux started', { status: 200 }));
-      }
-
-      if (url.endsWith('/api/sources/scan') && method === 'POST') {
-        return Promise.resolve(
-          new Response(JSON.stringify([source]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-        );
+      if (pathname === '/api/sources' && method === 'GET') {
+        return Promise.resolve(jsonResponse([source]));
       }
 
       return Promise.resolve(new Response('', { status: 500 }));
@@ -1281,9 +1328,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushMountWithFakeTimers();
 
     await act(async () => {
       await result.current.handleSubmitJob();
@@ -1304,8 +1349,8 @@ describe('useRemuxWorkflow', () => {
 
     await act(async () => {
       resolveStaleJob?.(
-        new Response(
-          JSON.stringify({
+        snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1313,9 +1358,9 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'succeeded',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
+          },
+          'done'
+        )
       );
       await Promise.resolve();
     });
@@ -1332,9 +1377,8 @@ describe('useRemuxWorkflow', () => {
       () =>
         new Promise<void>((resolve) => {
           resolveChime = resolve;
-        }),
+        })
     );
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1348,19 +1392,22 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let currentStatus: 'running' | 'succeeded' = 'running';
     let submitted = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
         submitted = true;
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1368,17 +1415,16 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          202
         );
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         if (!submitted) {
-          return new Response('', { status: 404 });
+          return snapshotResponse(null);
         }
-        return new Response(
-          JSON.stringify({
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1386,28 +1432,12 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-03T00:00:00Z',
             status: currentStatus,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          },
+          currentStatus === 'running' ? 'started' : 'finished'
         );
       }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        if (!submitted) {
-          return new Response('', { status: 404 });
-        }
-        return new Response(
-          currentStatus === 'running'
-            ? '[2026-04-03T00:00:00Z] remux started'
-            : '[2026-04-03T00:10:00Z] remux finished',
-          { status: 200 },
-        );
-      }
-
-      if (url.endsWith('/api/sources/scan') && method === 'POST') {
-        return new Response(JSON.stringify([source]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+      if (pathname === '/api/sources' && method === 'GET') {
+        return jsonResponse([source]);
       }
 
       return new Response('', { status: 500 });
@@ -1415,9 +1445,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushMountWithFakeTimers();
 
     await act(async () => {
       await result.current.handleSubmitJob();
@@ -1447,8 +1475,7 @@ describe('useRemuxWorkflow', () => {
     expect(remuxCompletionAlertMock.showRemuxCompletionNotification).toHaveBeenCalledTimes(1);
   });
 
-  it('stops the running remux and refreshes the current task snapshot', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
+  it('stops the running remux and receives terminal status and final log atomically in one snapshot', async () => {
     window.localStorage.setItem(
       workflowStorageKey,
       JSON.stringify({
@@ -1461,44 +1488,55 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let stopped = false;
+    const initialLog = '[2026-04-02T00:00:00Z] remux started\n';
+    const cancelLog = '[2026-04-02T00:00:01Z] remux canceled\n';
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const url = new URL(String(input), 'http://localhost');
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs/current/stop') && method === 'POST') {
+      if (url.pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (url.pathname === '/api/jobs/current/stop' && method === 'POST') {
         stopped = true;
         return new Response('', { status: 202 });
       }
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
+      if (url.pathname === '/api/jobs/current' && method === 'GET') {
+        if (!stopped) {
+          return snapshotResponse(
+            {
+              id: 'job-123',
+              sourceName: 'Nightcrawler Disc',
+              outputName: 'Nightcrawler - 2160p.mkv',
+              outputPath: '/remux/Nightcrawler - 2160p.mkv',
+              playlistName: '00800.MPLS',
+              createdAt: '2026-04-02T00:00:00Z',
+              status: 'running',
+            },
+            initialLog,
+            initialLog.length,
+            true
+          );
+        }
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
             outputPath: '/remux/Nightcrawler - 2160p.mkv',
             playlistName: '00800.MPLS',
             createdAt: '2026-04-02T00:00:00Z',
-            status: stopped ? 'failed' : 'running',
-            message: stopped ? 'Remux canceled.' : undefined,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+            status: 'failed',
+            message: 'Remux canceled.',
+          },
+          cancelLog,
+          initialLog.length + cancelLog.length,
+          false
         );
-      }
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        return new Response(
-          stopped ? '[2026-04-02T00:00:01Z] remux canceled' : '[2026-04-02T00:00:00Z] remux started',
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/api/sources/scan') && method === 'POST') {
-        return new Response(JSON.stringify([source]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
       }
       return new Response('', { status: 500 });
     });
@@ -1507,6 +1545,7 @@ describe('useRemuxWorkflow', () => {
     const { result } = renderHook(() => useRemuxWorkflow());
     await waitFor(() => expect(result.current.currentJob?.status).toBe('running'));
 
+    const callsBeforeStop = fetchMock.mock.calls.length;
     await act(async () => {
       await result.current.handleStopCurrentJob();
     });
@@ -1514,12 +1553,20 @@ describe('useRemuxWorkflow', () => {
     await waitFor(() => {
       expect(result.current.currentJob?.status).toBe('failed');
       expect(result.current.currentJob?.message).toBe('Remux canceled.');
-      expect(result.current.currentJobLog).toContain('canceled');
+      expect(result.current.currentJobLog).toBe(initialLog + cancelLog);
     });
+
+    const currentSnapshotCallsAfterStop = fetchMock.mock.calls
+      .slice(callsBeforeStop)
+      .filter(([input]) => new URL(String(input), 'http://localhost').pathname === '/api/jobs/current');
+    expect(currentSnapshotCallsAfterStop).toHaveLength(1);
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).includes('/api/jobs/current/log'))
+    ).toBe(false);
   });
 
-  it('refreshes the log again when a terminal snapshot first lands with a stale log', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
+  it('appends incremental log chunks across polls using logJobId and logOffset, and resets on logReset', async () => {
+    vi.useFakeTimers();
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1533,67 +1580,64 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
-    let stopped = false;
-    let logRequests = 0;
+    let pollCount = 0;
+    const requestedURLs: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const url = new URL(String(input), 'http://localhost');
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs/current/stop') && method === 'POST') {
-        stopped = true;
-        return new Response('', { status: 202 });
+      if (url.pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
       }
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
-            id: 'job-123',
-            sourceName: 'Nightcrawler Disc',
-            outputName: 'Nightcrawler - 2160p.mkv',
-            outputPath: '/remux/Nightcrawler - 2160p.mkv',
-            playlistName: '00800.MPLS',
-            createdAt: '2026-04-02T00:00:00Z',
-            status: stopped ? 'failed' : 'running',
-            message: stopped ? 'Remux canceled.' : undefined,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        logRequests += 1;
-        if (!stopped) {
-          return new Response('[2026-04-02T00:00:00Z] remux started', { status: 200 });
+      if (url.pathname === '/api/jobs/current' && method === 'GET') {
+        requestedURLs.push(String(input));
+        pollCount += 1;
+        const job = {
+          id: 'job-123',
+          sourceName: 'Nightcrawler Disc',
+          outputName: 'Nightcrawler - 2160p.mkv',
+          outputPath: '/remux/Nightcrawler - 2160p.mkv',
+          playlistName: '00800.MPLS',
+          createdAt: '2026-04-02T00:00:00Z',
+          status: pollCount >= 3 ? 'succeeded' : 'running',
+        };
+        if (pollCount === 1) {
+          return snapshotResponse(job, 'line1\n', 6, true);
         }
-        return new Response(
-          logRequests === 2
-            ? '[2026-04-02T00:00:00Z] remux started'
-            : '[2026-04-02T00:00:01Z] remux canceled',
-          { status: 200 }
-        );
+        if (pollCount === 2) {
+          return snapshotResponse(job, 'line2\n', 12, false);
+        }
+        return snapshotResponse(job, 'restarted\n', 10, true);
       }
       return new Response('', { status: 500 });
     });
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await waitFor(() => expect(result.current.currentJob?.status).toBe('running'));
+    await flushMountWithFakeTimers();
+
+    expect(result.current.currentJobLog).toBe('line1\n');
+    expect(requestedURLs[0]).toBe('/api/jobs/current');
 
     await act(async () => {
-      await result.current.handleStopCurrentJob();
+      await vi.advanceTimersByTimeAsync(1500);
     });
 
-    await waitFor(() => {
-      expect(result.current.currentJob?.status).toBe('failed');
-      expect(result.current.currentJobLog).toContain('remux canceled');
+    expect(requestedURLs[1]).toBe('/api/jobs/current?logJobId=job-123&logOffset=6');
+    expect(result.current.currentJobLog).toBe('line1\nline2\n');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
     });
 
-    expect(logRequests).toBe(3);
+    expect(requestedURLs[2]).toBe('/api/jobs/current?logJobId=job-123&logOffset=12');
+    expect(result.current.currentJobLog).toBe('restarted\n');
   });
 
   it('surfaces the localized stop failure message when stopping the current remux fails', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1607,19 +1651,22 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs/current/stop') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs/current/stop' && method === 'POST') {
         return new Response('', { status: 500 });
       }
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
+      if (pathname === '/api/jobs/current' && method === 'GET') {
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1627,12 +1674,9 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-02T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          },
+          '[2026-04-02T00:00:00Z] remux started'
         );
-      }
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        return new Response('[2026-04-02T00:00:00Z] remux started', { status: 200 });
       }
       return new Response('', { status: 500 });
     });
@@ -1651,7 +1695,6 @@ describe('useRemuxWorkflow', () => {
   });
 
   it('does not keep stopFailed when stop races with a job that already finished', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1665,21 +1708,24 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let stopAttempted = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs/current/stop') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs/current/stop' && method === 'POST') {
         stopAttempted = true;
         return new Response('', { status: 404 });
       }
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
+      if (pathname === '/api/jobs/current' && method === 'GET') {
+        return snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1688,14 +1734,8 @@ describe('useRemuxWorkflow', () => {
             createdAt: '2026-04-02T00:00:00Z',
             status: stopAttempted ? 'failed' : 'running',
             message: stopAttempted ? 'Remux canceled.' : undefined,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        return new Response(
-          stopAttempted ? '[2026-04-02T00:00:01Z] remux canceled' : '[2026-04-02T00:00:00Z] remux started',
-          { status: 200 }
+          },
+          stopAttempted ? '[2026-04-02T00:00:01Z] remux canceled' : '[2026-04-02T00:00:00Z] remux started'
         );
       }
       return new Response('', { status: 500 });
@@ -1718,7 +1758,6 @@ describe('useRemuxWorkflow', () => {
 
   it('does not let a stale polling snapshot overwrite the canceled job after stop', async () => {
     vi.useFakeTimers();
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1732,27 +1771,28 @@ describe('useRemuxWorkflow', () => {
         filenamePreview: 'Nightcrawler - 2160p.mkv',
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
-      }),
+      })
     );
 
     let currentJobRequests = 0;
-    let currentLogRequests = 0;
     let resolveStaleJob: ((response: Response) => void) | null = null;
 
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const pathname = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method || 'GET';
 
-      if (url.endsWith('/api/jobs/current/stop') && method === 'POST') {
+      if (pathname === '/api/session' && method === 'GET') {
+        return Promise.resolve(jsonResponse({ authenticated: true, outputDir: '/remux' }));
+      }
+      if (pathname === '/api/jobs/current/stop' && method === 'POST') {
         return Promise.resolve(new Response('', { status: 202 }));
       }
-
-      if (url.endsWith('/api/jobs/current') && method === 'GET') {
+      if (pathname === '/api/jobs/current' && method === 'GET') {
         currentJobRequests += 1;
         if (currentJobRequests === 1) {
           return Promise.resolve(
-            new Response(
-              JSON.stringify({
+            snapshotResponse(
+              {
                 id: 'job-123',
                 sourceName: 'Nightcrawler Disc',
                 outputName: 'Nightcrawler - 2160p.mkv',
@@ -1760,8 +1800,8 @@ describe('useRemuxWorkflow', () => {
                 playlistName: '00800.MPLS',
                 createdAt: '2026-04-02T00:00:00Z',
                 status: 'running',
-              }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } }
+              },
+              '[2026-04-02T00:00:00Z] remux started'
             )
           );
         }
@@ -1771,8 +1811,8 @@ describe('useRemuxWorkflow', () => {
           });
         }
         return Promise.resolve(
-          new Response(
-            JSON.stringify({
+          snapshotResponse(
+            {
               id: 'job-123',
               sourceName: 'Nightcrawler Disc',
               outputName: 'Nightcrawler - 2160p.mkv',
@@ -1781,18 +1821,10 @@ describe('useRemuxWorkflow', () => {
               createdAt: '2026-04-02T00:00:00Z',
               status: 'failed',
               message: 'Remux canceled.',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
+            },
+            '[2026-04-02T00:00:01Z] remux canceled'
           )
         );
-      }
-
-      if (url.endsWith('/api/jobs/current/log') && method === 'GET') {
-        currentLogRequests += 1;
-        if (currentLogRequests === 1) {
-          return Promise.resolve(new Response('[2026-04-02T00:00:00Z] remux started', { status: 200 }));
-        }
-        return Promise.resolve(new Response('[2026-04-02T00:00:01Z] remux canceled', { status: 200 }));
       }
 
       return Promise.resolve(new Response('', { status: 500 }));
@@ -1800,9 +1832,7 @@ describe('useRemuxWorkflow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { result } = renderHook(() => useRemuxWorkflow());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushMountWithFakeTimers();
 
     expect(result.current.currentJob?.status).toBe('running');
 
@@ -1822,8 +1852,8 @@ describe('useRemuxWorkflow', () => {
 
     await act(async () => {
       resolveStaleJob?.(
-        new Response(
-          JSON.stringify({
+        snapshotResponse(
+          {
             id: 'job-123',
             sourceName: 'Nightcrawler Disc',
             outputName: 'Nightcrawler - 2160p.mkv',
@@ -1831,8 +1861,8 @@ describe('useRemuxWorkflow', () => {
             playlistName: '00800.MPLS',
             createdAt: '2026-04-02T00:00:00Z',
             status: 'running',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          },
+          '[2026-04-02T00:00:00Z] remux started'
         )
       );
       await Promise.resolve();
@@ -1844,7 +1874,6 @@ describe('useRemuxWorkflow', () => {
   });
 
   it('clears workflow editing state and rescans sources when starting the next remux', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1859,11 +1888,12 @@ describe('useRemuxWorkflow', () => {
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: true,
         currentJobId: 'job-123',
-      }),
+      })
     );
     installFetchMock({});
 
     const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
 
     await act(async () => {
       await result.current.handleStartNextRemux();
@@ -1882,7 +1912,6 @@ describe('useRemuxWorkflow', () => {
   });
 
   it('clears the previous completed task snapshot when selecting a source for the next remux', async () => {
-    window.localStorage.setItem(tokenStorageKey, 'session');
     window.localStorage.setItem(localeStorageKey, 'en');
     window.localStorage.setItem(
       workflowStorageKey,
@@ -1897,7 +1926,7 @@ describe('useRemuxWorkflow', () => {
         outputFilename: 'Nightcrawler - 2160p.mkv',
         filenameEdited: false,
         currentJobId: 'job-123',
-      }),
+      })
     );
     installFetchMock({
       currentJob: {
@@ -1928,5 +1957,4 @@ describe('useRemuxWorkflow', () => {
     expect(result.current.currentJob).toBeNull();
     expect(result.current.currentJobLog).toBe('');
   });
-
 });

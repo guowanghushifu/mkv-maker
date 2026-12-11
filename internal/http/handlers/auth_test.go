@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,14 +10,31 @@ import (
 	"time"
 
 	authpkg "github.com/guowanghushifu/mkv-maker/internal/auth"
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 	"github.com/guowanghushifu/mkv-maker/internal/http/middleware"
 )
 
-func TestAuthHandlerLoginSetsSignedCookie(t *testing.T) {
+type stubTokenManager struct {
+	issueToken string
+	issueErr   error
+	validOK    bool
+	validErr   error
+}
+
+func (s stubTokenManager) Issue() (string, error) {
+	return s.issueToken, s.issueErr
+}
+
+func (s stubTokenManager) Valid(string) (bool, error) {
+	return s.validOK, s.validErr
+}
+
+func TestAuthHandlerLoginSetsSignedCookieAndSessionPayload(t *testing.T) {
 	auth := authpkg.NewCookieAuth("secret", time.Hour)
 	handler := &AuthHandler{
 		AppPassword:   "secret",
 		Auth:          auth,
+		OutputDir:     "/custom/remux",
 		SessionMaxAge: 3600,
 	}
 
@@ -23,9 +42,21 @@ func TestAuthHandlerLoginSetsSignedCookie(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.Login(w, req)
 
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204, got %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
 	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json content type, got %q", ct)
+	}
+
+	var body sessionResponse
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if !body.Authenticated || body.OutputDir != "/custom/remux" {
+		t.Fatalf("unexpected login body %+v", body)
+	}
+
 	cookies := w.Result().Cookies()
 	if len(cookies) == 0 || cookies[0].Value == "" {
 		t.Fatal("expected signed auth cookie")
@@ -53,8 +84,8 @@ func TestAuthHandlerLoginSetsSecureCookieWhenConfigured(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.Login(w, req)
 
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204, got %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
 	}
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || !cookies[0].Secure {
@@ -62,31 +93,140 @@ func TestAuthHandlerLoginSetsSecureCookieWhenConfigured(t *testing.T) {
 	}
 }
 
-func TestAuthHandlerLogoutClearsCookie(t *testing.T) {
-	handler := &AuthHandler{}
+func TestAuthHandlerLoginRejectsWrongPasswordWithJSONError(t *testing.T) {
+	auth := authpkg.NewCookieAuth("secret", time.Hour)
+	handler := &AuthHandler{
+		AppPassword: "secret",
+		Auth:        auth,
+	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"wrong"}`))
 	w := httptest.NewRecorder()
-	handler.Logout(w, req)
+	handler.Login(w, req)
 
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204, got %d", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", w.Code)
 	}
-	cookies := w.Result().Cookies()
-	if len(cookies) != 1 {
-		t.Fatalf("expected one cookie, got %d", len(cookies))
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json content type, got %q", ct)
 	}
-	cookie := cookies[0]
-	if cookie.Name != middleware.SessionCookieName {
-		t.Fatalf("expected cookie name %q, got %q", middleware.SessionCookieName, cookie.Name)
+	var errResp apierror.Response
+	if err := json.NewDecoder(w.Body).Decode(&errResp); err != nil {
+		t.Fatalf("decode failed: %v", err)
 	}
-	if cookie.Value != "" {
-		t.Fatalf("expected empty cookie value, got %q", cookie.Value)
+	if errResp.Error.Code != "unauthorized" || errResp.Error.Message != "unauthorized" {
+		t.Fatalf("unexpected error payload %+v", errResp)
 	}
-	if cookie.MaxAge != -1 {
-		t.Fatalf("expected MaxAge -1, got %d", cookie.MaxAge)
+}
+
+func TestAuthHandlerSessionWithoutCookieReturnsUnauthenticated(t *testing.T) {
+	auth := authpkg.NewCookieAuth("secret", time.Hour)
+	handler := &AuthHandler{
+		AppPassword: "secret",
+		Auth:        auth,
+		OutputDir:   "/secret/remux",
 	}
-	if !cookie.Expires.Equal(time.Unix(0, 0)) {
-		t.Fatalf("expected Expires at unix epoch, got %v", cookie.Expires)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/session", nil)
+	w := httptest.NewRecorder()
+	handler.Session(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control no-store, got %q", cc)
+	}
+
+	var raw map[string]any
+	if err := json.NewDecoder(w.Body).Decode(&raw); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if raw["authenticated"] != false {
+		t.Fatalf("expected authenticated false, got %+v", raw)
+	}
+	if _, exists := raw["outputDir"]; exists {
+		t.Fatalf("expected outputDir to be omitted when unauthenticated, got %+v", raw)
+	}
+}
+
+func TestAuthHandlerSessionWithInvalidCookieReturnsUnauthenticated(t *testing.T) {
+	auth := authpkg.NewCookieAuth("secret", time.Hour)
+	handler := &AuthHandler{
+		AppPassword: "secret",
+		Auth:        auth,
+		OutputDir:   "/remux",
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/session", nil)
+	req.AddCookie(&http.Cookie{Name: middleware.SessionCookieName, Value: "invalid-token"})
+	w := httptest.NewRecorder()
+	handler.Session(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var body sessionResponse
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if body.Authenticated || body.OutputDir != "" {
+		t.Fatalf("expected unauthenticated response without outputDir, got %+v", body)
+	}
+}
+
+func TestAuthHandlerSessionWithValidCookieReturnsAuthenticatedAndOutputDir(t *testing.T) {
+	auth := authpkg.NewCookieAuth("secret", time.Hour)
+	token, err := auth.Issue()
+	if err != nil {
+		t.Fatalf("Issue returned error: %v", err)
+	}
+	handler := &AuthHandler{
+		AppPassword: "secret",
+		Auth:        auth,
+		OutputDir:   "/media/remux",
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/session", nil)
+	req.AddCookie(&http.Cookie{Name: middleware.SessionCookieName, Value: token})
+	w := httptest.NewRecorder()
+	handler.Session(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control no-store, got %q", cc)
+	}
+
+	var body sessionResponse
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if !body.Authenticated || body.OutputDir != "/media/remux" {
+		t.Fatalf("unexpected authenticated session payload %+v", body)
+	}
+}
+
+func TestAuthHandlerSessionReturnsJSONErrorWhenValidationFails(t *testing.T) {
+	handler := &AuthHandler{
+		AppPassword: "secret",
+		Auth:        stubTokenManager{validErr: errors.New("boom")},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/session", nil)
+	req.AddCookie(&http.Cookie{Name: middleware.SessionCookieName, Value: "token"})
+	w := httptest.NewRecorder()
+	handler.Session(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", w.Code)
+	}
+	var errResp apierror.Response
+	if err := json.NewDecoder(w.Body).Decode(&errResp); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if errResp.Error.Code != "internal_error" {
+		t.Fatalf("unexpected error payload %+v", errResp)
 	}
 }

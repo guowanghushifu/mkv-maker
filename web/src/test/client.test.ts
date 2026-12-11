@@ -1,94 +1,56 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildFilenamePreview, createApiClient } from '../api/client';
+import { UnauthorizedError, createApiClient } from '../api/client';
 
-describe('buildFilenamePreview', () => {
-  it('does not fall back to a descriptive default-audio display name', () => {
-    const filename = buildFilenamePreview(
-      {
-        title: 'Nightcrawler',
-        dvMergeEnabled: true,
-        video: {
-          name: 'Main Video',
-          codec: 'HEVC',
-          resolution: '2160p',
-          hdrType: 'DV.HDR',
-        },
-        audio: [
-          {
-            id: 'A1',
-            sourceIndex: 0,
-            name: '英文次世代全景声',
-            language: 'eng',
-            selected: true,
-            default: true,
-          },
-        ],
-        subtitles: [],
-      },
-      'Nightcrawler'
-    );
-
-    expect(filename).toBe('Nightcrawler - 2160p.BluRay.DV.HDR.HEVC.UnknownAudio.mkv');
-  });
-
-  it.each([
-    {
-      name: 'preserves dts hd ma alias separators exactly as provided',
-      title: 'Alien_(1979)',
-      codecLabel: 'DTS_HD.MA.5.1',
-      expected: 'Alien.(1979) - 2160p.BluRay.HDR.HEVC.DTS.HD.MA.5.1.mkv',
-    },
-    {
-      name: 'preserves side annotation exactly as provided',
-      title: 'Nightcrawler',
-      codecLabel: 'DD.5.1(side)',
-      expected: 'Nightcrawler - 2160p.BluRay.HDR.HEVC.DD.5.1(side).mkv',
-    },
-    {
-      name: 'uses unknown audio when codec label is empty',
-      title: 'Nightcrawler',
-      codecLabel: '',
-      expected: 'Nightcrawler - 2160p.BluRay.HDR.HEVC.UnknownAudio.mkv',
-    },
-  ])('$name', ({ title, codecLabel, expected }) => {
-    const filename = buildFilenamePreview(
-      {
-        title,
-        video: {
-          name: 'Main Video',
-          codec: 'HEVC',
-          resolution: '2160p',
-          hdrType: 'HDR',
-        },
-        audio: [
-          {
-            id: 'A1',
-            sourceIndex: 0,
-            name: 'English',
-            language: 'eng',
-            codecLabel,
-            selected: true,
-            default: true,
-          },
-        ],
-        subtitles: [],
-      },
-      'Nightcrawler'
-    );
-
-    expect(filename).toBe(expected);
-  });
-});
-
-describe('createApiClient currentJob', () => {
+describe('createApiClient', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('does not send Authorization headers for protected requests', async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+  it('logs in and returns SessionInfo with credentials same-origin', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/login');
+      expect(init?.method).toBe('POST');
+      expect(init?.credentials).toBe('same-origin');
+      expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json');
+      expect(JSON.parse(String(init?.body))).toEqual({ password: 'secret' });
+      return new Response(JSON.stringify({ authenticated: true, outputDir: '/remux' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = createApiClient('/api');
+    await expect(client.login('secret')).resolves.toEqual({
+      authenticated: true,
+      outputDir: '/remux',
+    });
+  });
+
+  it('fetches session status without sending Content-Type on GET', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/session');
+      expect(init?.method).toBe('GET');
+      expect(init?.credentials).toBe('same-origin');
+      expect(new Headers(init?.headers).has('Content-Type')).toBe(false);
+      return new Response(JSON.stringify({ authenticated: false }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = createApiClient('/api');
+    await expect(client.getSession()).resolves.toEqual({ authenticated: false });
+  });
+
+  it('lists sources via GET without Authorization or Content-Type headers', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/sources');
+      expect(init?.method).toBe('GET');
       const headers = new Headers(init?.headers);
       expect(headers.has('Authorization')).toBe(false);
+      expect(headers.has('Content-Type')).toBe(false);
       return new Response(JSON.stringify([]), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -97,85 +59,10 @@ describe('createApiClient currentJob', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createApiClient('/api');
-    await expect(client.scanSources('session')).resolves.toEqual([]);
+    await expect(client.listSources()).resolves.toEqual([]);
   });
 
-  it('preserves command preview and progress percent from current job payload', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/api/jobs/current')) {
-        return new Response(
-          JSON.stringify({
-            id: 'job-1',
-            sourceName: 'Nightcrawler Disc',
-            outputName: 'Nightcrawler - 2160p.mkv',
-            outputPath: '/remux/Nightcrawler - 2160p.mkv',
-            playlistName: '00003.MPLS',
-            createdAt: '2026-03-30T00:00:00Z',
-            status: 'running',
-            progressPercent: 37,
-            commandPreview: 'mkvmerge\n  --output\n  /remux/Nightcrawler - 2160p.mkv',
-          }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        );
-      }
-      return new Response('', { status: 500 });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const client = createApiClient('/api');
-    await expect(client.currentJob('session')).resolves.toMatchObject({
-      progressPercent: 37,
-      commandPreview: 'mkvmerge\n  --output\n  /remux/Nightcrawler - 2160p.mkv',
-    });
-  });
-
-  it('posts to stop the current job', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toMatch(/\/api\/jobs\/current\/stop$/);
-      expect(init?.method).toBe('POST');
-      return new Response('', { status: 202 });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const client = createApiClient('/api');
-    await expect(client.stopCurrentJob('session')).resolves.toBeUndefined();
-  });
-});
-
-describe('createApiClient bdinfo error handling', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  const sampleSource = {
-    id: 'disc-1',
-    name: 'Nightcrawler Disc',
-    path: '/bd_input/Nightcrawler/BDMV',
-    type: 'bdmv' as const,
-    size: 1,
-    modifiedAt: '2026-03-29T12:00:00Z',
-  };
-
-  it('surfaces plain-text parse errors returned by the resolve endpoint', async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
-      return new Response('missing playlist name\n', {
-        status: 400,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const client = createApiClient('/api');
-    await expect(client.resolveSource(sampleSource, 'bad payload', 'session')).rejects.toThrow(
-      'missing playlist name'
-    );
-  });
-
-  it('preserves sourceIndex, makemkv cache fields, and parsed bdinfo from resolve responses', async () => {
+  it('resolves source via POST /api/sources/resolve including special characters in sourceId', async () => {
     const parsedBdinfo = {
       playlistName: '00800.MPLS',
       discTitle: 'Nightcrawler',
@@ -183,92 +70,203 @@ describe('createApiClient bdinfo error handling', () => {
       subtitleLabels: ['English PGS'],
       rawText: 'PLAYLIST REPORT',
     };
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
-      return new Response(
-        JSON.stringify({
-          sourceId: 'disc-1',
-          playlistName: '00800.MPLS',
-          outputDir: '/remux',
-          title: 'Nightcrawler',
-          dvMergeEnabled: true,
-          video: {
-            name: 'Main Video',
-            codec: 'HEVC',
-            resolution: '2160p',
-            hdrType: 'DV.HDR',
-          },
-          audio: [
-            {
-              id: 'A1',
-              sourceIndex: 7,
-              name: 'English Atmos',
-              language: 'eng',
-              codecLabel: 'TrueHD.7.1',
-              selected: true,
-              default: true,
-            },
-          ],
-          subtitles: [
-            {
-              id: 'S1',
-              sourceIndex: 12,
-              name: 'English PGS',
-              language: 'eng',
-              selected: true,
-              default: false,
-              forced: true,
-            },
-          ],
-          makemkv: {
-            playlistName: '00800.MPLS',
-            titleId: 0,
-          },
-          bdinfo: parsedBdinfo,
-        }),
+    const draft = {
+      sourceId: '2024/Disc #1? 100%',
+      playlistName: '00800.MPLS',
+      outputDir: '/remux',
+      title: 'Nightcrawler',
+      dvMergeEnabled: true,
+      video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
+      audio: [
         {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }
-      );
-    });
-    vi.stubGlobal('fetch', fetchMock);
+          id: 'A1',
+          sourceIndex: 7,
+          name: 'English Atmos',
+          language: 'eng',
+          codecLabel: 'TrueHD.7.1',
+          selected: true,
+          default: true,
+        },
+      ],
+      subtitles: [
+        {
+          id: 'S1',
+          sourceIndex: 12,
+          name: 'English PGS',
+          language: 'eng',
+          selected: true,
+          default: false,
+          forced: true,
+        },
+      ],
+    };
 
-    const client = createApiClient('/api');
-    const resolved = await client.resolveSource(sampleSource, 'PLAYLIST REPORT', 'session');
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [requestUrl, requestInit] = fetchMock.mock.calls[0] as [RequestInfo | URL, RequestInit | undefined];
-    expect(String(requestUrl)).toBe('/api/sources/disc-1/resolve');
-    expect(requestInit?.method).toBe('POST');
-    expect(JSON.parse(String(requestInit?.body))).toEqual({
-      sourceId: 'disc-1',
-      rawText: 'PLAYLIST REPORT',
-    });
-
-    expect(resolved.draft).toMatchObject({
-      audio: [{ id: 'A1', sourceIndex: 7 }],
-      subtitles: [{ id: 'S1', sourceIndex: 12, forced: true }],
-      makemkv: {
-        playlistName: '00800.MPLS',
-        titleId: 0,
-      },
-    });
-    expect('bdinfo' in resolved.draft).toBe(false);
-    expect(resolved.bdinfo).toEqual(parsedBdinfo);
-  });
-
-  it('surfaces plain-text resolve errors returned by the backend', async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
-      return new Response('playlist does not exist in selected source\n', {
-        status: 400,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ draft, bdinfo: parsedBdinfo }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
       });
     });
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createApiClient('/api');
-    await expect(client.resolveSource(sampleSource, 'PLAYLIST REPORT', 'session')).rejects.toThrow(
-      'playlist does not exist in selected source'
+    const resolved = await client.resolveSource('2024/Disc #1? 100%', 'PLAYLIST REPORT');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [requestUrl, requestInit] = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit | undefined];
+    expect(String(requestUrl)).toBe('/api/sources/resolve');
+    expect(requestInit?.method).toBe('POST');
+    expect(JSON.parse(String(requestInit?.body))).toEqual({
+      sourceId: '2024/Disc #1? 100%',
+      rawText: 'PLAYLIST REPORT',
+    });
+    expect(resolved.draft).toEqual(draft);
+    expect(resolved.bdinfo).toEqual(parsedBdinfo);
+  });
+
+  it('submits slim CreateJobRequest payload to POST /api/jobs', async () => {
+    const job = {
+      id: 'job-1',
+      sourceName: 'Nightcrawler',
+      outputName: 'Nightcrawler - 2160p.BluRay.Remux.HEVC.UnknownAudio.mkv',
+      outputPath: '/remux/Nightcrawler - 2160p.BluRay.Remux.HEVC.UnknownAudio.mkv',
+      playlistName: '00800.MPLS',
+      createdAt: '2026-04-01T00:00:00Z',
+      status: 'running',
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/jobs');
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        sourceId: 'movies/Nightcrawler.iso',
+        playlistName: '00800.MPLS',
+        outputFilename: 'Nightcrawler.mkv',
+        title: 'Nightcrawler',
+        video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p' },
+        audio: [],
+        subtitles: [],
+      });
+      return new Response(JSON.stringify(job), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = createApiClient('/api');
+    await expect(
+      client.submitJob({
+        sourceId: 'movies/Nightcrawler.iso',
+        playlistName: '00800.MPLS',
+        outputFilename: 'Nightcrawler.mkv',
+        title: 'Nightcrawler',
+        video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p' },
+        audio: [],
+        subtitles: [],
+      })
+    ).resolves.toEqual(job);
+  });
+
+  it('fetches currentJob snapshot when idle and with incremental log query params', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/jobs/current') {
+        return new Response(
+          JSON.stringify({ job: null, logChunk: '', nextLogOffset: 0, logReset: true }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/jobs/current?logJobId=job-1&logOffset=42') {
+        return new Response(
+          JSON.stringify({
+            job: {
+              id: 'job-1',
+              sourceName: 'Nightcrawler Disc',
+              outputName: 'Nightcrawler - 2160p.mkv',
+              outputPath: '/remux/Nightcrawler - 2160p.mkv',
+              playlistName: '00003.MPLS',
+              createdAt: '2026-03-30T00:00:00Z',
+              status: 'running',
+              progressPercent: 37,
+              commandPreview: 'makemkvcon guiserver A0001+std',
+            },
+            logChunk: 'line 2\n',
+            nextLogOffset: 49,
+            logReset: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = createApiClient('/api');
+    await expect(client.currentJob()).resolves.toEqual({
+      job: null,
+      logChunk: '',
+      nextLogOffset: 0,
+      logReset: true,
+    });
+    await expect(client.currentJob({ logJobId: 'job-1', logOffset: 42 })).resolves.toMatchObject({
+      job: {
+        id: 'job-1',
+        progressPercent: 37,
+        commandPreview: 'makemkvcon guiserver A0001+std',
+      },
+      logChunk: 'line 2\n',
+      nextLogOffset: 49,
+      logReset: false,
+    });
+  });
+
+  it('posts to stop the current job without Content-Type header', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/jobs/current/stop');
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).has('Content-Type')).toBe(false);
+      return new Response('', { status: 202 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = createApiClient('/api');
+    await expect(client.stopCurrentJob()).resolves.toBeUndefined();
+  });
+
+  it('extracts unified JSON errors, falls back to plain-text, and throws UnauthorizedError on 401', async () => {
+    const client = createApiClient('/api');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: { code: 'invalid_bdinfo', message: 'missing playlist name' } }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
     );
+    await expect(client.resolveSource('disc-1', 'bad')).rejects.toThrow('missing playlist name');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response('plain text failure\n', {
+          status: 400,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        })
+      )
+    );
+    await expect(client.resolveSource('disc-1', 'bad')).rejects.toThrow('plain text failure');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'unauthorized' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+    await expect(client.listSources()).rejects.toBeInstanceOf(UnauthorizedError);
   });
 });

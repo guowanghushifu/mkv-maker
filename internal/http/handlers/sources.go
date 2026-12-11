@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,12 +14,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/go-chi/chi/v5"
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 	"github.com/guowanghushifu/mkv-maker/internal/media"
 	mediabdinfo "github.com/guowanghushifu/mkv-maker/internal/media/bdinfo"
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
 	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
-	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
 
 type SourceScanner interface {
@@ -34,42 +32,25 @@ type SourcesHandler struct {
 	Inspector PlaylistInspector
 }
 
-type sourcesErrorResponse struct {
-	Error sourcesErrorDetail `json:"error"`
-}
-
-type sourcesErrorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Path    string `json:"path,omitempty"`
-}
-
 type resolveSourceRequest struct {
-	SourceID string             `json:"sourceId"`
-	RawText  string             `json:"rawText"`
-	LogText  string             `json:"logText"`
-	BDInfo   resolveBDInfoInput `json:"bdinfo"`
+	SourceID string `json:"sourceId"`
+	RawText  string `json:"rawText"`
 }
 
-type resolveBDInfoInput struct {
-	PlaylistName   string   `json:"playlistName"`
-	DiscTitle      string   `json:"discTitle"`
-	AudioLabels    []string `json:"audioLabels"`
-	SubtitleLabels []string `json:"subtitleLabels"`
-	RawText        string   `json:"rawText"`
+type resolveDraft struct {
+	SourceID       string         `json:"sourceId"`
+	PlaylistName   string         `json:"playlistName"`
+	OutputDir      string         `json:"outputDir"`
+	Title          string         `json:"title"`
+	DVMergeEnabled bool           `json:"dvMergeEnabled"`
+	Video          resolveVideo   `json:"video"`
+	Audio          []resolveTrack `json:"audio"`
+	Subtitles      []resolveTrack `json:"subtitles"`
 }
 
 type resolveSourceResponse struct {
-	SourceID       string                  `json:"sourceId"`
-	PlaylistName   string                  `json:"playlistName"`
-	OutputDir      string                  `json:"outputDir"`
-	Title          string                  `json:"title"`
-	DVMergeEnabled bool                    `json:"dvMergeEnabled"`
-	Video          resolveVideo            `json:"video"`
-	Audio          []resolveTrack          `json:"audio"`
-	Subtitles      []resolveTrack          `json:"subtitles"`
-	MakeMKV        remux.MakeMKVTitleCache `json:"makemkv"`
-	BDInfo         mediabdinfo.Parsed      `json:"bdinfo"`
+	Draft  resolveDraft       `json:"draft"`
+	BDInfo mediabdinfo.Parsed `json:"bdinfo"`
 }
 
 type resolveVideo struct {
@@ -99,12 +80,14 @@ type MakeMKVInspection struct {
 	PlaylistName string
 	Audio        []resolveTrack
 	Subtitles    []resolveTrack
-	Cache        remux.MakeMKVTitleCache
 }
 
 var playlistNamePattern = regexp.MustCompile(`(?i)^\d{5}\.MPLS$`)
 
-const resolveSourceBodyLimit = 2 << 20
+const (
+	resolveSourceBodyLimit    = 2 << 20
+	resolveSourceWriteTimeout = 5 * time.Minute
+)
 
 func NewSourcesHandler(inputDir, outputDir string, scanner SourceScanner, inspector PlaylistInspector) *SourcesHandler {
 	if scanner == nil {
@@ -121,14 +104,6 @@ func NewSourcesHandler(inputDir, outputDir string, scanner SourceScanner, inspec
 	}
 }
 
-func (h *SourcesHandler) Scan(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	h.writeScannedSources(w)
-}
-
 func (h *SourcesHandler) List(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -142,40 +117,35 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-
-	pathSourceID := chi.URLParam(r, "id")
-	if strings.TrimSpace(pathSourceID) == "" {
-		log.Printf("resolve: missing source id in route")
-		http.Error(w, "missing source id", http.StatusBadRequest)
-		return
-	}
-	normalizedPathSourceID := normalizeSourceID(pathSourceID)
+	// Extend the per-request write deadline because MakeMKV inspection of large ISOs can exceed 60s.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(resolveSourceWriteTimeout))
 
 	var req resolveSourceRequest
 	if !decodeJSONBodyLimited(w, r, resolveSourceBodyLimit, &req) {
 		return
 	}
-	if normalizedBodySourceID := normalizeSourceID(req.SourceID); normalizedBodySourceID != "" && normalizedBodySourceID != normalizedPathSourceID {
-		logResolveFailure(pathSourceID, req.BDInfo.PlaylistName, "source id mismatch bodySourceID=%s", req.SourceID)
-		http.Error(w, "source id mismatch", http.StatusBadRequest)
+	sourceID := strings.TrimSpace(req.SourceID)
+	if sourceID == "" {
+		log.Printf("resolve: missing source id in body")
+		apierror.Write(w, http.StatusBadRequest, "missing_source_id", "missing source id")
 		return
 	}
 
 	sources, err := h.Scanner.Scan(h.InputDir)
 	if err != nil {
-		logResolveFailure(pathSourceID, req.BDInfo.PlaylistName, "scan failed: %v", err)
-		h.writeScanError(w, err)
+		logResolveFailure(sourceID, "", "scan failed: %v", err)
+		writeScanError(w, h.InputDir, err)
 		return
 	}
-	source, ok := findSourceByID(sources, normalizedPathSourceID)
+	source, ok := findSourceByID(sources, sourceID)
 	if !ok {
-		logResolveFailure(pathSourceID, req.BDInfo.PlaylistName, "source not found")
-		http.Error(w, "source not found", http.StatusNotFound)
+		logResolveFailure(sourceID, "", "source not found")
+		apierror.Write(w, http.StatusNotFound, "source_not_found", "source not found")
 		return
 	}
 	if !isPathWithinRoot(h.InputDir, source.Path) {
-		logResolveFailure(pathSourceID, req.BDInfo.PlaylistName, "source path is outside input root path=%s inputRoot=%s", source.Path, h.InputDir)
-		http.Error(w, "source path is outside input root", http.StatusBadRequest)
+		logResolveFailure(sourceID, "", "source path is outside input root path=%s inputRoot=%s", source.Path, h.InputDir)
+		apierror.Write(w, http.StatusBadRequest, "invalid_source_path", "source path is outside input root")
 		return
 	}
 	sourcePath := source.Path
@@ -185,36 +155,22 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 	case media.SourceBDMV:
 		// already rooted at the BDMV source directory
 	default:
-		logResolveFailure(pathSourceID, req.BDInfo.PlaylistName, "unsupported source type=%s", source.Type)
-		http.Error(w, "only bdmv and iso sources are supported", http.StatusBadRequest)
+		logResolveFailure(sourceID, "", "unsupported source type=%s", source.Type)
+		apierror.Write(w, http.StatusBadRequest, "unsupported_source_type", "only bdmv and iso sources are supported")
 		return
 	}
 
-	rawBDInfo := req.BDInfo.RawText
-	if strings.TrimSpace(rawBDInfo) == "" {
-		rawBDInfo = req.RawText
-	}
-	if strings.TrimSpace(rawBDInfo) == "" {
-		rawBDInfo = req.LogText
-	}
-
-	parsed, err := mediabdinfo.Parse(rawBDInfo)
+	parsed, err := mediabdinfo.Parse(req.RawText)
 	if err != nil {
-		logResolveFailure(pathSourceID, req.BDInfo.PlaylistName, "bdinfo parse failed: %v", err)
-		http.Error(w, bdinfoParseErrorMessage(err), http.StatusBadRequest)
+		logResolveFailure(sourceID, "", "bdinfo parse failed: %v", err)
+		apierror.Write(w, http.StatusBadRequest, "invalid_bdinfo", bdinfoParseErrorMessage(err))
 		return
 	}
 
 	playlistName := strings.ToUpper(strings.TrimSpace(parsed.PlaylistName))
-	if requested := strings.ToUpper(strings.TrimSpace(req.BDInfo.PlaylistName)); requested != "" && requested != playlistName {
-		logResolveFailure(pathSourceID, playlistName, "bdinfo playlist mismatch requested=%s parsed=%s", requested, playlistName)
-		http.Error(w, "bdinfo playlist mismatch", http.StatusBadRequest)
-		return
-	}
-	playlistName = strings.ToUpper(filepath.Base(playlistName))
-	if !playlistNamePattern.MatchString(playlistName) {
-		logResolveFailure(pathSourceID, playlistName, "invalid playlist name")
-		http.Error(w, "invalid playlist name", http.StatusBadRequest)
+	if strings.ContainsAny(playlistName, "/\\") || !playlistNamePattern.MatchString(playlistName) {
+		logResolveFailure(sourceID, playlistName, "invalid playlist name")
+		apierror.Write(w, http.StatusBadRequest, "invalid_playlist_name", "invalid playlist name")
 		return
 	}
 	playlistRef := playlistName
@@ -223,10 +179,10 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("resolve source=%s playlist=%s: playlist lookup failed: %v", sourcePath, playlistName, err)
 			if errors.Is(err, os.ErrNotExist) {
-				http.Error(w, "playlist does not exist in selected source", http.StatusBadRequest)
+				apierror.Write(w, http.StatusBadRequest, "playlist_not_found", "playlist does not exist in selected source")
 				return
 			}
-			http.Error(w, "failed to validate playlist", http.StatusInternalServerError)
+			apierror.Write(w, http.StatusInternalServerError, "playlist_validation_failed", "failed to validate playlist")
 			return
 		}
 		playlistRef = playlistPath
@@ -240,7 +196,7 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			playlistRef,
 			err,
 		)
-		http.Error(w, "failed to inspect playlist tracks", http.StatusInternalServerError)
+		apierror.Write(w, http.StatusInternalServerError, "playlist_inspect_failed", "failed to inspect playlist tracks")
 		return
 	}
 
@@ -250,45 +206,28 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		Resolution: fallbackString(parsed.Video.Resolution, "2160p"),
 		HDRType:    parsed.Video.HDRType,
 	}
-	title := firstNonEmpty(req.BDInfo.DiscTitle, parsed.DiscTitle, source.Name)
+	title := firstNonEmpty(parsed.DiscTitle, source.Name)
 	dvMergeEnabled := parsed.DVMergeEnabled || strings.Contains(strings.ToUpper(parsed.Video.HDRType), "DV")
 
-	audioLabels := parsed.AudioLabels
-	audioLanguages := parsed.AudioLanguages
-	if hasNonEmptyLabels(req.BDInfo.AudioLabels) {
-		audioLabels = req.BDInfo.AudioLabels
-		if len(audioLanguages) != len(audioLabels) {
-			audioLanguages = nil
-		}
-	}
-	subtitleLabels := parsed.SubtitleLabels
-	subtitleLanguages := parsed.SubtitleLanguages
-	if hasNonEmptyLabels(req.BDInfo.SubtitleLabels) {
-		subtitleLabels = req.BDInfo.SubtitleLabels
-		if len(subtitleLanguages) != len(subtitleLabels) {
-			subtitleLanguages = nil
-		}
-	}
-
-	audio, audioMatched, audioMismatch := overlayResolveTrackNames(inspection.Audio, audioLabels, audioLanguages)
+	audio, audioMatched, audioMismatch := overlayResolveTrackNames(inspection.Audio, parsed.AudioLabels, parsed.AudioLanguages)
 	if audioMismatch {
 		log.Printf(
 			"resolve sourceID=%s playlist=%s: audio track alignment mismatch makemkv=%d bdinfo=%d matched=%d",
-			pathSourceID,
+			sourceID,
 			playlistName,
 			len(inspection.Audio),
-			len(audioLabels),
+			len(parsed.AudioLabels),
 			audioMatched,
 		)
 	}
-	subtitles, subMatched, subMismatch := overlayResolveTrackNames(inspection.Subtitles, subtitleLabels, subtitleLanguages)
+	subtitles, subMatched, subMismatch := overlayResolveTrackNames(inspection.Subtitles, parsed.SubtitleLabels, parsed.SubtitleLanguages)
 	if subMismatch {
 		log.Printf(
 			"resolve sourceID=%s playlist=%s: subtitle track alignment mismatch makemkv=%d bdinfo=%d matched=%d",
-			pathSourceID,
+			sourceID,
 			playlistName,
 			len(inspection.Subtitles),
-			len(subtitleLabels),
+			len(parsed.SubtitleLabels),
 			subMatched,
 		)
 	}
@@ -297,23 +236,27 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 	resolvedBDInfo.PlaylistName = playlistName
 
 	response := resolveSourceResponse{
-		SourceID:       source.ID,
-		PlaylistName:   playlistName,
-		OutputDir:      fallbackString(h.OutputDir, "/remux"),
-		Title:          title,
-		DVMergeEnabled: dvMergeEnabled,
-		Video:          video,
-		Audio:          audio,
-		Subtitles:      subtitles,
-		MakeMKV:        buildResolveMakeMKVCache(inspection, playlistName),
-		BDInfo:         resolvedBDInfo,
+		Draft: resolveDraft{
+			SourceID:       source.ID,
+			PlaylistName:   playlistName,
+			OutputDir:      fallbackString(h.OutputDir, "/remux"),
+			Title:          title,
+			DVMergeEnabled: dvMergeEnabled,
+			Video:          video,
+			Audio:          audio,
+			Subtitles:      subtitles,
+		},
+		BDInfo: resolvedBDInfo,
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(response); err != nil {
-		logResolveFailure(pathSourceID, playlistName, "failed to encode response: %v", err)
-		http.Error(w, "failed to encode response", http.StatusInternalServerError)
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		logResolveFailure(sourceID, playlistName, "failed to encode response: %v", err)
+		apierror.Write(w, http.StatusInternalServerError, "encode_failed", "failed to encode response")
+		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(encoded)
 }
 
 func bdinfoParseErrorMessage(err error) string {
@@ -335,72 +278,58 @@ func logResolveFailure(sourceID, playlistName, format string, args ...any) {
 func (h *SourcesHandler) writeScannedSources(w http.ResponseWriter) {
 	items, err := h.Scanner.Scan(h.InputDir)
 	if err != nil {
-		h.writeScanError(w, err)
+		writeScanError(w, h.InputDir, err)
 		return
 	}
 	if items == nil {
 		items = []media.SourceEntry{}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(items); err != nil {
-		http.Error(w, "failed to encode response", http.StatusInternalServerError)
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		apierror.Write(w, http.StatusInternalServerError, "encode_failed", "failed to encode response")
+		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(encoded)
 }
 
-func (h *SourcesHandler) writeScanError(w http.ResponseWriter, err error) {
-	response := sourcesErrorResponse{
-		Error: sourcesErrorDetail{
-			Code:    "scan_failed",
-			Message: "failed to scan sources",
-		},
-	}
+func writeScanError(w http.ResponseWriter, inputDir string, err error) {
+	code := "scan_failed"
+	message := "failed to scan sources"
+	path := ""
 
 	var pathErr *os.PathError
 	if errors.As(err, &pathErr) {
-		response.Error.Path = pathErr.Path
+		path = pathErr.Path
 	}
 
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		response.Error.Code = "input_dir_not_found"
-		response.Error.Message = "input directory does not exist"
-		if response.Error.Path == "" {
-			response.Error.Path = h.InputDir
+		code = "input_dir_not_found"
+		message = "input directory does not exist"
+		if path == "" {
+			path = inputDir
 		}
 	case errors.Is(err, os.ErrPermission):
-		response.Error.Code = "input_dir_unreadable"
-		response.Error.Message = "input directory is not readable"
-		if response.Error.Path == "" {
-			response.Error.Path = h.InputDir
+		code = "input_dir_unreadable"
+		message = "input directory is not readable"
+		if path == "" {
+			path = inputDir
 		}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusInternalServerError)
-	_ = json.NewEncoder(w).Encode(response)
+	apierror.WriteWithPath(w, http.StatusInternalServerError, code, message, path)
 }
 
 func findSourceByID(sources []media.SourceEntry, id string) (media.SourceEntry, bool) {
-	normalizedID := normalizeSourceID(id)
+	targetID := strings.TrimSpace(id)
 	for _, source := range sources {
-		if normalizeSourceID(source.ID) == normalizedID {
+		if strings.TrimSpace(source.ID) == targetID {
 			return source, true
 		}
 	}
 	return media.SourceEntry{}, false
-}
-
-func normalizeSourceID(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return ""
-	}
-	decoded, err := url.PathUnescape(trimmed)
-	if err != nil {
-		return trimmed
-	}
-	return decoded
 }
 
 func findPlaylistFilePath(sourcePath, playlistName string) (string, error) {
@@ -425,15 +354,6 @@ func findPlaylistFilePath(sourcePath, playlistName string) (string, error) {
 		}
 	}
 	return "", os.ErrNotExist
-}
-
-func hasNonEmptyLabels(labels []string) bool {
-	for _, label := range labels {
-		if strings.TrimSpace(label) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func fallbackString(value, fallback string) string {
@@ -538,10 +458,6 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 		Audio:        makeResolveTracks(audio, true, false),
 		Subtitles:    makeResolveTracks(subtitles, false, true),
 	}
-	inspection.Cache = remux.MakeMKVTitleCache{
-		PlaylistName: inspection.PlaylistName,
-		TitleID:      inspection.TitleID,
-	}
 	return inspection, nil
 }
 
@@ -620,7 +536,8 @@ type trackAlignmentPair struct {
 }
 
 func overlayResolveTrackNames(base []resolveTrack, labels []string, bdLanguages []string) ([]resolveTrack, int, bool) {
-	tracks := append([]resolveTrack{}, base...)
+	tracks := make([]resolveTrack, len(base))
+	copy(tracks, base)
 	if len(tracks) == 0 || len(labels) == 0 {
 		return tracks, 0, false
 	}
@@ -745,13 +662,6 @@ func alignTracksByLanguageLCS(mkLangs, bdLangs []string) []trackAlignmentPair {
 		}
 	}
 	return pairs
-}
-
-func buildResolveMakeMKVCache(inspection MakeMKVInspection, playlistName string) remux.MakeMKVTitleCache {
-	cache := inspection.Cache
-	cache.PlaylistName = firstNonEmpty(cache.PlaylistName, inspection.PlaylistName, playlistName)
-	cache.TitleID = inspection.TitleID
-	return cache
 }
 
 func canonicalTrackLanguage(value string) string {

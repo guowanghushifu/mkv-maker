@@ -1,6 +1,5 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { createApiClient } from '../api/client';
 import { ReviewPage } from '../features/review/ReviewPage';
 
 describe('ReviewPage', () => {
@@ -628,27 +627,5 @@ describe('ReviewPage', () => {
     );
 
     expect(scrollTopSetter).toHaveBeenCalledWith(240);
-  });
-});
-
-describe('api current job fallbacks', () => {
-  it('returns null and empty log for 404 current job endpoints', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/api/jobs/current')) {
-        return new Response('', { status: 404 });
-      }
-      if (url.endsWith('/api/jobs/current/log')) {
-        return new Response('', { status: 404 });
-      }
-      return new Response('', { status: 500 });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const client = createApiClient('/api');
-    await expect(client.currentJob('session')).resolves.toBeNull();
-    await expect(client.currentJobLog('session')).resolves.toBe('');
-
-    vi.unstubAllGlobals();
   });
 });
