@@ -68,12 +68,22 @@ type videoRow struct {
 }
 
 var (
-	multiSpacePattern   = regexp.MustCompile(`\s{2,}`)
-	playlistPattern     = regexp.MustCompile(`(?i)\b(\d{5}\.MPLS)\b`)
-	resolutionPattern   = regexp.MustCompile(`(?i)\b(\d{3,4}[pi])\b`)
-	bitrateUnitPattern  = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*[km]?bps\b`)
-	timestampRowPattern = regexp.MustCompile(`^(?:\d+\.\s+)?\d+:\d{2}:\d{2}(?:[.,]\d+)?\b`)
-	techLeadingUnitRe   = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)?\s*(?:kbps|mbps|khz|-bit)\s*)+`)
+	multiSpacePattern       = regexp.MustCompile(`\s{2,}`)
+	playlistPattern         = regexp.MustCompile(`(?i)\b(\d{5}\.MPLS)\b`)
+	resolutionPattern       = regexp.MustCompile(`(?i)\b(\d{3,4}[pi])\b`)
+	bitrateUnitPattern      = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*[km]?bps\b`)
+	timestampRowPattern     = regexp.MustCompile(`^(?:\d+\.\s+)?\d+:\d{2}:\d{2}(?:[.,]\d+)?\b`)
+	techLeadingUnitRe       = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)?\s*(?:kbps|mbps|khz|-bit)\s*)+`)
+	colorSpacePrefixPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:bt|rec)[.\s_-]?$`)
+	releaseMetadataPattern  = regexp.MustCompile(
+		`(?i)(?:^|[^A-Za-z0-9])(` +
+			`2160p|1080[pi]|720p|576[pi]|480[pi]|4k|` +
+			`uhd|blu-?ray|bd-?remux|remux|bdmv|bdiso|bdrip|brrip|bd(?:25|50|66|100)|uhd(?:25|50|66|100)|web-?dl|webrip|hdtv|dvdrip|dvdremux|` +
+			`hevc|avc|vc-?1|[xh]\.?26[45]|mpeg-?[24]|av1|bt\.?2020|rec\.?2020|` +
+			`hdr10(?:\+|plus)?|hdr|hlg|dovi|dolby[\s._-]+vision|dv|` +
+			`atmos|truehd(?:\.?[0-9]\.[0-9])?|dts-?hd(?:\.?ma)?|dts[:.-]?x|dts(?:\.?[0-9]\.[0-9])?|lpcm|flac|ddp(?:\.?[0-9]\.[0-9])?|dd\+(?:\.?[0-9]\.[0-9])?|dd\.?[0-9]\.[0-9]|e-?ac-?3|ac-?3|aac(?:\.?[0-9]\.[0-9])?` +
+			`)(?:$|[^A-Za-z0-9])|(-[A-Za-z0-9_]+@[A-Za-z0-9._-]+)(?:$|[^A-Za-z0-9])`,
+	)
 )
 
 func Parse(rawText string) (Parsed, error) {
@@ -106,7 +116,7 @@ scanLoop:
 		}
 
 		if val, ok := trimPrefixFold(line, "DISC TITLE:"); ok {
-			parsed.DiscTitle = val
+			parsed.DiscTitle = ExtractMovieTitle(val)
 			foundField = true
 			continue
 		}
@@ -804,4 +814,124 @@ func normalizeVideoCodec(value string) string {
 	default:
 		return strings.TrimSpace(value)
 	}
+}
+
+type textSpan struct {
+	start int
+	end   int
+}
+
+// ExtractMovieTitle trims release and technical metadata after the release year
+// from release-style disc or source titles while leaving plain movie titles intact.
+func ExtractMovieTitle(raw string) string {
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		return ""
+	}
+
+	spans := findYearSpans(title)
+	if len(spans) == 0 {
+		return title
+	}
+
+	chosenIdx := -1
+	chosenTechStart := 0
+	for i, span := range spans {
+		relTech := findReleaseMetadataStart(title[span.end:])
+		if relTech < 0 {
+			continue
+		}
+		absTech := span.end + relTech
+		if chosenIdx < 0 || span.end <= chosenTechStart {
+			chosenIdx = i
+			chosenTechStart = absTech
+			continue
+		}
+		break
+	}
+	if chosenIdx < 0 {
+		return title
+	}
+
+	chosen := spans[chosenIdx]
+	prefix := title[:chosen.start]
+	if strings.HasSuffix(prefix, "(") || strings.HasSuffix(prefix, "[") || strings.HasSuffix(prefix, "（") {
+		return title
+	}
+	if !hasLetterOrDigit(prefix) && hasLetterOrDigit(title[chosen.end:chosenTechStart]) {
+		return title
+	}
+
+	return strings.TrimSpace(title[:chosen.end])
+}
+
+func findYearSpans(s string) []textSpan {
+	var spans []textSpan
+	for i := 0; i+4 <= len(s); i++ {
+		if !isYearFourDigits(s[i : i+4]) {
+			continue
+		}
+		if i > 0 && isASCIIAlphaNum(s[i-1]) {
+			continue
+		}
+		if i+4 < len(s) && isASCIIAlphaNum(s[i+4]) {
+			continue
+		}
+		if s[i:i+4] == "2020" && colorSpacePrefixPattern.MatchString(s[:i]) {
+			continue
+		}
+
+		start, end := i, i+4
+		switch {
+		case strings.HasSuffix(s[:start], "(") && strings.HasPrefix(s[end:], ")"):
+			start--
+			end++
+		case strings.HasSuffix(s[:start], "[") && strings.HasPrefix(s[end:], "]"):
+			start--
+			end++
+		case strings.HasSuffix(s[:start], "（") && strings.HasPrefix(s[end:], "）"):
+			start -= len("（")
+			end += len("）")
+		}
+
+		spans = append(spans, textSpan{start: start, end: end})
+		i += 3
+	}
+	return spans
+}
+
+func findReleaseMetadataStart(tail string) int {
+	idx := releaseMetadataPattern.FindStringSubmatchIndex(tail)
+	if len(idx) < 6 {
+		return -1
+	}
+	if idx[2] >= 0 {
+		return idx[2]
+	}
+	return idx[4]
+}
+
+func isYearFourDigits(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s[:2] == "19" || s[:2] == "20"
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func hasLetterOrDigit(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }

@@ -1663,3 +1663,82 @@ func TestSourcesHandlerResolveVideoDefaultNameAndDVProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestSourcesHandlerResolveExtractsMovieTitleUpToYear(t *testing.T) {
+	const releaseName = "Spider-Man.Brand.New.Day.2026.UHD.BluRay.2160p.HEVC.Atmos.TrueHD7.1-nn@CHDBits"
+	const wantTitle = "Spider-Man.Brand.New.Day.2026"
+
+	cases := []struct {
+		name          string
+		sourceName    string
+		rawBDInfo     string
+		wantDiscTitle string
+		wantDraft     string
+	}{
+		{
+			name:       "release-style Disc Title",
+			sourceName: "SpiderManDisc",
+			rawBDInfo: strings.Join([]string{
+				"DISC INFO:",
+				"Disc Title:     " + releaseName,
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+			}, "\n"),
+			wantDiscTitle: wantTitle,
+			wantDraft:     wantTitle,
+		},
+		{
+			name:       "fallback to release-style source name when Disc Title is omitted",
+			sourceName: releaseName,
+			rawBDInfo: strings.Join([]string{
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+			}, "\n"),
+			wantDiscTitle: "",
+			wantDraft:     wantTitle,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sourceID := "Disc"
+			inputRoot := t.TempDir()
+			sourcePath := filepath.Join(inputRoot, sourceID)
+			if err := os.MkdirAll(filepath.Join(sourcePath, "BDMV", "PLAYLIST"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sourcePath, "BDMV", "PLAYLIST", "00800.MPLS"), []byte("mpls"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+				items: []media.SourceEntry{{ID: sourceID, Name: tc.sourceName, Path: sourcePath, Type: media.SourceBDMV}},
+			}, stubPlaylistInspector{
+				result: MakeMKVInspection{
+					PlaylistName: "00800.MPLS",
+					Audio:        []resolveTrack{{ID: "A1", Name: "English", Language: "eng", SourceIndex: 0}},
+				},
+			})
+
+			body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": tc.rawBDInfo})
+			req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+			w := httptest.NewRecorder()
+			h.Resolve(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+
+			var resp resolveSourceResponse
+			if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.BDInfo.DiscTitle != tc.wantDiscTitle {
+				t.Fatalf("BDInfo.DiscTitle = %q, want %q", resp.BDInfo.DiscTitle, tc.wantDiscTitle)
+			}
+			if resp.Draft.Title != tc.wantDraft {
+				t.Fatalf("Draft.Title = %q, want %q", resp.Draft.Title, tc.wantDraft)
+			}
+		})
+	}
+}

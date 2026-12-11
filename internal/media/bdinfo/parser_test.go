@@ -548,3 +548,174 @@ MPEG-4 AVC Video        30000 kbps          1080p / 23.976 fps / 16:9 / High Pro
 	}
 }
 
+func TestExtractMovieTitle(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "dot separated release title",
+			raw:  "Spider-Man.Brand.New.Day.2026.UHD.BluRay.2160p.HEVC.Atmos.TrueHD7.1-nn@CHDBits",
+			want: "Spider-Man.Brand.New.Day.2026",
+		},
+		{
+			name: "bilingual release title with region before UHD",
+			raw:  "英国病人.The.English.Patient.1996.USA.UHD.Blu-ray.2160p.DV.HDR.HEVC.DTS-HD.MA.5.1-sh@CHDBits",
+			want: "英国病人.The.English.Patient.1996",
+		},
+		{
+			name: "space separated release title",
+			raw:  "Oppenheimer 2023 UHD BluRay 2160p HEVC DTS-HD MA 5.1",
+			want: "Oppenheimer 2023",
+		},
+		{
+			name: "underscore separated release title",
+			raw:  "The_Dark_Knight_2008_UHD_BluRay_2160p_HEVC",
+			want: "The_Dark_Knight_2008",
+		},
+		{
+			name: "parenthesized year with spaces",
+			raw:  "Nightcrawler (2014) UHD BluRay 2160p HEVC",
+			want: "Nightcrawler (2014)",
+		},
+		{
+			name: "parenthesized year with dots",
+			raw:  "Nightcrawler.(2014).UHD.BluRay.2160p.HEVC",
+			want: "Nightcrawler.(2014)",
+		},
+		{
+			name: "bracketed year",
+			raw:  "Nightcrawler [2014] 1080p BluRay AVC",
+			want: "Nightcrawler [2014]",
+		},
+		{
+			name: "fullwidth parenthesized year with Chinese title",
+			raw:  "蜘蛛侠（2026）UHD.BluRay.2160p.HEVC",
+			want: "蜘蛛侠（2026）",
+		},
+		{
+			name: "Chinese title dot separated",
+			raw:  "蜘蛛侠.2026.USA.UHD.BluRay.2160p.HEVC",
+			want: "蜘蛛侠.2026",
+		},
+		{
+			name: "year inside title plus release year",
+			raw:  "2001.A.Space.Odyssey.1968.UHD.BluRay.2160p.HEVC.DTS-HD.MA.5.1-Group",
+			want: "2001.A.Space.Odyssey.1968",
+		},
+		{
+			name: "future year inside title plus release year",
+			raw:  "Blade.Runner.2049.2017.UHD.BluRay.2160p.HEVC.TrueHD.7.1.Atmos-Group",
+			want: "Blade.Runner.2049.2017",
+		},
+		{
+			name: "year-only movie title plus release year",
+			raw:  "1917.2019.UHD.BluRay.2160p.HEVC.TrueHD.7.1.Atmos-Group",
+			want: "1917.2019",
+		},
+		{
+			name: "year-only movie title without second year",
+			raw:  "1917.UHD.BluRay.2160p.HEVC",
+			want: "1917",
+		},
+		{
+			name: "BT.2020 later in release metadata",
+			raw:  "Movie.Name.2024.UHD.BluRay.2160p.HDR10.BT.2020.HEVC",
+			want: "Movie.Name.2024",
+		},
+		{
+			name: "BT.2020 directly following release year",
+			raw:  "Movie.Name.2024.BT.2020.HEVC",
+			want: "Movie.Name.2024",
+		},
+		{
+			name: "BT.2020 without release year stays unchanged",
+			raw:  "Some.Movie.BT.2020.HEVC",
+			want: "Some.Movie.BT.2020.HEVC",
+		},
+		{
+			name: "release group with tracker right after year",
+			raw:  "Spider-Man.Brand.New.Day.2026-nn@CHDBits",
+			want: "Spider-Man.Brand.New.Day.2026",
+		},
+		{
+			name: "plain title without year",
+			raw:  "Nightcrawler",
+			want: "Nightcrawler",
+		},
+		{
+			name: "plain title ending with year",
+			raw:  "The Amateur 2025",
+			want: "The Amateur 2025",
+		},
+		{
+			name: "plain title ending with parenthesized year",
+			raw:  "Nightcrawler (2014)",
+			want: "Nightcrawler (2014)",
+		},
+		{
+			name: "non-year title with 4K UHD suffix stays unchanged",
+			raw:  "Dame, König, As, Spion - 4K UHD",
+			want: "Dame, König, As, Spion - 4K UHD",
+		},
+		{
+			name: "title starting with year without metadata",
+			raw:  "2001: A Space Odyssey",
+			want: "2001: A Space Odyssey",
+		},
+		{
+			name: "title starting with year and trailing 4K UHD stays unchanged",
+			raw:  "2001: A Space Odyssey - 4K UHD",
+			want: "2001: A Space Odyssey - 4K UHD",
+		},
+		{
+			name: "Chinese title starting with year and trailing 4K UHD stays unchanged",
+			raw:  "2001：太空漫游 - 4K UHD",
+			want: "2001：太空漫游 - 4K UHD",
+		},
+		{
+			name: "unclosed bracket around year stays unchanged",
+			raw:  "Nightcrawler (2014 - Extended) 2160p UHD",
+			want: "Nightcrawler (2014 - Extended) 2160p UHD",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ExtractMovieTitle(tc.raw); got != tc.want {
+				t.Fatalf("ExtractMovieTitle(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseExtractsMovieTitleUpToYearFromReleaseStyleDiscTitle(t *testing.T) {
+	raw := `DISC INFO:
+
+Disc Title:     Spider-Man.Brand.New.Day.2026.UHD.BluRay.2160p.HEVC.Atmos.TrueHD7.1-nn@CHDBits
+Disc Size:      90,000,000,000 bytes
+
+PLAYLIST REPORT:
+
+Name:                   00800.MPLS
+Length:                 2:15:00.000 (h:m:s.ms)
+
+VIDEO:
+
+Codec                   Bitrate             Description
+-----                   -------             -----------
+MPEG-H HEVC Video       60000 kbps          2160p / 23.976 fps / 16:9 / Main 10 / HDR10 / BT.2020`
+
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	if parsed.DiscTitle != "Spider-Man.Brand.New.Day.2026" {
+		t.Fatalf("expected DiscTitle Spider-Man.Brand.New.Day.2026, got %q", parsed.DiscTitle)
+	}
+	if parsed.RawText != raw {
+		t.Fatal("expected RawText to be preserved")
+	}
+}
+

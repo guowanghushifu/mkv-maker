@@ -219,7 +219,7 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		Resolution: firstNonEmpty(parsed.Video.Resolution, normalizeInspectedResolution(inspection.Video.Resolution), "2160p"),
 		HDRType:    parsed.Video.HDRType,
 	}
-	title := firstNonEmpty(parsed.DiscTitle, source.Name)
+	title := firstNonEmpty(parsed.DiscTitle, mediabdinfo.ExtractMovieTitle(source.Name))
 	bdHasDV := parsed.DVMergeEnabled || strings.Contains(strings.ToUpper(parsed.Video.HDRType), "DV")
 	dvMergeEnabled := bdHasDV
 
