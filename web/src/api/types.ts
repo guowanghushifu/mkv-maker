@@ -26,6 +26,7 @@ export type ParsedBDInfo = {
 export type ResolveWarning = {
   code: string;
   message: string;
+  params?: Record<string, string>;
 };
 
 export type DraftVideo = {

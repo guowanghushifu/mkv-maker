@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import type { ResolveWarning } from '../api/types';
 import { TrackEditorPage } from '../features/draft/TrackEditorPage';
 
 function createDraft() {
@@ -465,5 +466,51 @@ describe('TrackEditorPage', () => {
         ],
       }),
     );
+  });
+
+  it('localizes resolve warnings in Chinese and English including video_dv_mismatch', () => {
+    const warnings: ResolveWarning[] = [
+      {
+        code: 'video_dv_mismatch',
+        message:
+          'MakeMKV detected Dolby Vision stream even though BDInfo text did not report Dolby Vision; enabled Dolby Vision merge',
+        params: { source: 'makemkv' },
+      },
+      {
+        code: 'video_dv_mismatch',
+        message: 'BDInfo reported Dolby Vision, but MakeMKV did not detect a Dolby Vision stream in this playlist',
+        params: { source: 'bdinfo' },
+      },
+      {
+        code: 'video_dv_mismatch',
+        message:
+          'MakeMKV detected Dolby Vision stream even though BDInfo text did not report Dolby Vision; enabled Dolby Vision merge',
+      },
+      {
+        code: 'multi_angle_playlist',
+        message: 'playlist 00800.MPLS matched 2 angle titles in MakeMKV; using title 3',
+        params: { playlist: '00800.MPLS', count: '2', titleId: '3' },
+      },
+    ];
+
+    const { rerender } = render(
+      <TrackEditorPage locale="zh" draft={createDraft()} warnings={warnings} onChange={vi.fn()} />,
+    );
+
+    const statusZh = screen.getByRole('status');
+    expect(statusZh).toHaveTextContent(
+      'MakeMKV 检测到杜比视界视频流，但 BDInfo 文本未标注杜比视界；已自动开启杜比视界合并。',
+    );
+    expect(statusZh).toHaveTextContent('BDInfo 标注了杜比视界，但 MakeMKV 未在该播放列表中检测到杜比视界视频流。');
+    expect(statusZh).toHaveTextContent('播放列表 00800.MPLS 在 MakeMKV 中匹配到 2 个多视角标题；已选用标题 3。');
+    expect(statusZh).not.toHaveTextContent('MakeMKV detected Dolby Vision stream');
+
+    rerender(<TrackEditorPage locale="en" draft={createDraft()} warnings={warnings} onChange={vi.fn()} />);
+
+    const statusEn = screen.getByRole('status');
+    expect(statusEn).toHaveTextContent(
+      'MakeMKV detected a Dolby Vision stream even though BDInfo did not report Dolby Vision; enabled Dolby Vision merge.',
+    );
+    expect(statusEn).toHaveTextContent('Playlist 00800.MPLS matched 2 angle titles in MakeMKV; using title 3.');
   });
 });

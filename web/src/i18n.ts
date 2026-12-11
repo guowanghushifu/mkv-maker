@@ -1,3 +1,5 @@
+import type { ResolveWarning } from './api/types';
+
 export type Locale = 'zh' | 'en';
 
 export const localeStorageKey = 'mkv-maker-locale';
@@ -124,11 +126,6 @@ type MessageSet = {
   review: {
     title: string;
     description: string;
-    summaryHeading: string;
-    summarySource: string;
-    summaryPlaylist: string;
-    summaryOutput: string;
-    summaryVideo: string;
     source: string;
     playlist: string;
     filename: string;
@@ -311,11 +308,6 @@ export const messages: Record<Locale, MessageSet> = {
     review: {
       title: '预览',
       description: '确认数据并开始REMUX。',
-      summaryHeading: '任务确认摘要',
-      summarySource: '片源',
-      summaryPlaylist: '播放列表',
-      summaryOutput: '输出路径',
-      summaryVideo: '视频属性',
       source: '片源',
       playlist: '播放列表',
       filename: '文件名',
@@ -496,11 +488,6 @@ export const messages: Record<Locale, MessageSet> = {
     review: {
       title: 'Review',
       description: 'Confirm metadata and start the remux.',
-      summaryHeading: 'Job Confirmation Summary',
-      summarySource: 'Source',
-      summaryPlaylist: 'Playlist',
-      summaryOutput: 'Output Path',
-      summaryVideo: 'Video Attributes',
       source: 'Source',
       playlist: 'Playlist',
       filename: 'Filename',
@@ -547,6 +534,63 @@ export const messages: Record<Locale, MessageSet> = {
 
 export function getMessages(locale: Locale): MessageSet {
   return messages[locale];
+}
+
+export function formatResolveWarning(warning: ResolveWarning, locale: Locale): string {
+  const params = warning.params ?? {};
+
+  switch (warning.code) {
+    case 'multi_angle_playlist':
+      if (params.playlist && params.count && params.titleId) {
+        return locale === 'zh'
+          ? `播放列表 ${params.playlist} 在 MakeMKV 中匹配到 ${params.count} 个多视角标题；已选用标题 ${params.titleId}。`
+          : `Playlist ${params.playlist} matched ${params.count} angle titles in MakeMKV; using title ${params.titleId}.`;
+      }
+      return warning.message;
+    case 'video_codec_mismatch':
+      if (params.bdinfo && params.makemkv) {
+        return locale === 'zh'
+          ? `视频编码与 BDInfo 不一致：BDInfo 为 ${params.bdinfo}，MakeMKV 为 ${params.makemkv}。`
+          : `Video codec differs between BDInfo (${params.bdinfo}) and MakeMKV (${params.makemkv}).`;
+      }
+      return warning.message;
+    case 'video_resolution_mismatch':
+      if (params.bdinfo && params.makemkv) {
+        return locale === 'zh'
+          ? `视频分辨率与 BDInfo 不一致：BDInfo 为 ${params.bdinfo}，MakeMKV 为 ${params.makemkv}。`
+          : `Video resolution differs between BDInfo (${params.bdinfo}) and MakeMKV (${params.makemkv}).`;
+      }
+      return warning.message;
+    case 'video_dv_mismatch': {
+      const fromMakeMKV =
+        params.source === 'makemkv' ||
+        (!params.source && warning.message.toLowerCase().includes('enabled dolby vision'));
+      if (fromMakeMKV) {
+        return locale === 'zh'
+          ? 'MakeMKV 检测到杜比视界视频流，但 BDInfo 文本未标注杜比视界；已自动开启杜比视界合并。'
+          : 'MakeMKV detected a Dolby Vision stream even though BDInfo did not report Dolby Vision; enabled Dolby Vision merge.';
+      }
+      return locale === 'zh'
+        ? 'BDInfo 标注了杜比视界，但 MakeMKV 未在该播放列表中检测到杜比视界视频流。'
+        : 'BDInfo reported Dolby Vision, but MakeMKV did not detect a Dolby Vision stream in this playlist.';
+    }
+    case 'audio_alignment_mismatch':
+      if (params.makemkv && params.bdinfo && params.matched) {
+        return locale === 'zh'
+          ? `音轨数量或语言与 BDInfo 不一致（MakeMKV ${params.makemkv} 条，BDInfo ${params.bdinfo} 条）；已按语言匹配 ${params.matched} 条。`
+          : `Audio track count/language mismatch between MakeMKV (${params.makemkv}) and BDInfo (${params.bdinfo}); matched ${params.matched} tracks.`;
+      }
+      return warning.message;
+    case 'subtitle_alignment_mismatch':
+      if (params.makemkv && params.bdinfo && params.matched) {
+        return locale === 'zh'
+          ? `字幕数量或语言与 BDInfo 不一致（MakeMKV ${params.makemkv} 条，BDInfo ${params.bdinfo} 条）；已按语言匹配 ${params.matched} 条。`
+          : `Subtitle track count/language mismatch between MakeMKV (${params.makemkv}) and BDInfo (${params.bdinfo}); matched ${params.matched} tracks.`;
+      }
+      return warning.message;
+    default:
+      return warning.message;
+  }
 }
 
 export function loadStoredLocale(): Locale {

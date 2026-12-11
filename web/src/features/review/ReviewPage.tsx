@@ -42,11 +42,7 @@ function renderTrackSummaryWithLocale(track: DraftTrack, locale: Locale): string
 
 export function ReviewPage({
   locale = 'zh',
-  source,
-  bdinfo,
   draft,
-  outputFilename = '',
-  outputPath = '',
   submitting,
   stoppingJob = false,
   startDisabled,
@@ -86,41 +82,21 @@ export function ReviewPage({
         </div>
       </div>
 
-      {source && bdinfo && draft ? (
-        <>
-          <section className="review-summary-grid review-section-card" aria-label={text.review.summaryHeading}>
-            <SummaryCard label={text.review.summarySource} value={source.name} />
-            <SummaryCard label={text.review.summaryPlaylist} value={draft.playlistName || bdinfo.playlistName} />
-            <SummaryCard
-              className="review-summary-card-full"
-              label={text.review.summaryOutput}
-              value={outputPath || outputFilename || text.layout.pendingValue}
-            />
-            <SummaryCard
-              label={text.review.summaryVideo}
-              value={`${draft.video.codec} / ${draft.video.resolution}${draft.video.hdrType ? ` / ${draft.video.hdrType}` : ''}`}
-            />
-            <SummaryCard
-              label={text.review.dolbyVisionMergeEnabled}
-              value={draft.dvMergeEnabled ? text.review.yes : text.review.no}
-            />
-          </section>
-
-          <section className="review-track-panel review-section-card">
-            <div className="section-heading">
-              <h3>{text.review.finalTrackList}</h3>
-            </div>
-            <ol className="ordered-track-list">
-              <li>{text.review.video}: {draft.video.name}</li>
-              {selectedAudio.map((track) => (
-                <li key={`audio-${track.id}`}>{text.review.audio}: {renderTrackSummaryWithLocale(track, locale)}</li>
-              ))}
-              {selectedSubtitles.map((track) => (
-                <li key={`sub-${track.id}`}>{text.review.subtitle}: {renderTrackSummaryWithLocale(track, locale)}</li>
-              ))}
-            </ol>
-          </section>
-        </>
+      {draft ? (
+        <section className="review-track-panel review-section-card">
+          <div className="section-heading">
+            <h3>{text.review.finalTrackList}</h3>
+          </div>
+          <ol className="ordered-track-list">
+            <li>{text.review.video}: {draft.video.name}</li>
+            {selectedAudio.map((track) => (
+              <li key={`audio-${track.id}`}>{text.review.audio}: {renderTrackSummaryWithLocale(track, locale)}</li>
+            ))}
+            {selectedSubtitles.map((track) => (
+              <li key={`sub-${track.id}`}>{text.review.subtitle}: {renderTrackSummaryWithLocale(track, locale)}</li>
+            ))}
+          </ol>
+        </section>
       ) : (
         <p className="muted-text review-monitor-hint">{text.review.monitorOnlyHint}</p>
       )}

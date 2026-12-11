@@ -1326,6 +1326,9 @@ func TestSourcesHandlerResolveWarningsAndDVUpgrade(t *testing.T) {
 			if warn.Code == "video_resolution_mismatch" {
 				t.Fatalf("did not expect video_resolution_mismatch for 1080i vs 1920x1080, got %+v", resp.Warnings)
 			}
+			if warn.Code == "video_dv_mismatch" && warn.Params["source"] != "makemkv" {
+				t.Fatalf("expected video_dv_mismatch params source=makemkv, got %+v", warn)
+			}
 		}
 	})
 
@@ -1367,6 +1370,9 @@ func TestSourcesHandlerResolveWarningsAndDVUpgrade(t *testing.T) {
 		for _, warn := range resp.Warnings {
 			if warn.Code == "video_dv_mismatch" {
 				found = true
+				if warn.Params["source"] != "bdinfo" {
+					t.Fatalf("expected video_dv_mismatch params source=bdinfo, got %+v", warn)
+				}
 			}
 		}
 		if !found {

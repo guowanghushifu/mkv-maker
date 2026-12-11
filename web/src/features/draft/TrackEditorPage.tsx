@@ -3,7 +3,7 @@ import type { DragEvent } from 'react';
 import type { Draft, DraftTrack, ResolveWarning } from '../../api/types';
 import { Button } from '../../components/Button';
 import { Switch } from '../../components/Switch';
-import { getMessages, type Locale } from '../../i18n';
+import { formatResolveWarning, getMessages, type Locale } from '../../i18n';
 import { validateOutputFilename } from './filename';
 import {
   applyRecommendedTrackSelection,
@@ -341,7 +341,7 @@ export function TrackEditorPage({
           <h3>{text.editor.warningsHeading}</h3>
           <ul className="editor-warnings-list">
             {warnings.map((warning, idx) => (
-              <li key={`${warning.code}-${idx}`}>{warning.message}</li>
+              <li key={`${warning.code}-${idx}`}>{formatResolveWarning(warning, locale)}</li>
             ))}
           </ul>
         </section>

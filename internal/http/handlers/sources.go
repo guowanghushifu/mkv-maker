@@ -54,8 +54,9 @@ type resolveDraft struct {
 }
 
 type ResolveWarning struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Params  map[string]string `json:"params,omitempty"`
 }
 
 type resolveSourceResponse struct {
@@ -227,6 +228,11 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		warnings = append(warnings, ResolveWarning{
 			Code:    "multi_angle_playlist",
 			Message: fmt.Sprintf("playlist %s matched %d angle titles in MakeMKV; using title %d", playlistName, inspection.AngleCount, inspection.TitleID),
+			Params: map[string]string{
+				"playlist": playlistName,
+				"count":    strconv.Itoa(inspection.AngleCount),
+				"titleId":  strconv.Itoa(inspection.TitleID),
+			},
 		})
 	}
 	if mkCodec := canonicalVideoCodec(inspection.Video.Codec); mkCodec != "" && parsed.Video.Codec != "" {
@@ -234,6 +240,10 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			warnings = append(warnings, ResolveWarning{
 				Code:    "video_codec_mismatch",
 				Message: fmt.Sprintf("video codec differs between BDInfo (%s) and MakeMKV (%s)", parsed.Video.Codec, inspection.Video.Codec),
+				Params: map[string]string{
+					"bdinfo":  parsed.Video.Codec,
+					"makemkv": inspection.Video.Codec,
+				},
 			})
 		}
 	}
@@ -242,6 +252,10 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			warnings = append(warnings, ResolveWarning{
 				Code:    "video_resolution_mismatch",
 				Message: fmt.Sprintf("video resolution differs between BDInfo (%s) and MakeMKV (%s)", parsed.Video.Resolution, inspection.Video.Resolution),
+				Params: map[string]string{
+					"bdinfo":  parsed.Video.Resolution,
+					"makemkv": inspection.Video.Resolution,
+				},
 			})
 		}
 	}
@@ -257,11 +271,13 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			warnings = append(warnings, ResolveWarning{
 				Code:    "video_dv_mismatch",
 				Message: "MakeMKV detected Dolby Vision stream even though BDInfo text did not report Dolby Vision; enabled Dolby Vision merge",
+				Params:  map[string]string{"source": "makemkv"},
 			})
 		} else {
 			warnings = append(warnings, ResolveWarning{
 				Code:    "video_dv_mismatch",
 				Message: "BDInfo reported Dolby Vision, but MakeMKV did not detect a Dolby Vision stream in this playlist",
+				Params:  map[string]string{"source": "bdinfo"},
 			})
 		}
 	}
@@ -279,6 +295,11 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		warnings = append(warnings, ResolveWarning{
 			Code:    "audio_alignment_mismatch",
 			Message: fmt.Sprintf("audio track count/language mismatch between MakeMKV (%d) and BDInfo (%d); matched %d tracks", len(inspection.Audio), len(parsed.AudioLabels), audioMatched),
+			Params: map[string]string{
+				"makemkv": strconv.Itoa(len(inspection.Audio)),
+				"bdinfo":  strconv.Itoa(len(parsed.AudioLabels)),
+				"matched": strconv.Itoa(audioMatched),
+			},
 		})
 	}
 	subtitles, subMatched, subMismatch := overlayResolveTrackNames(inspection.Subtitles, parsed.SubtitleLabels, parsed.SubtitleLanguages)
@@ -294,6 +315,11 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		warnings = append(warnings, ResolveWarning{
 			Code:    "subtitle_alignment_mismatch",
 			Message: fmt.Sprintf("subtitle track count/language mismatch between MakeMKV (%d) and BDInfo (%d); matched %d tracks", len(inspection.Subtitles), len(parsed.SubtitleLabels), subMatched),
+			Params: map[string]string{
+				"makemkv": strconv.Itoa(len(inspection.Subtitles)),
+				"bdinfo":  strconv.Itoa(len(parsed.SubtitleLabels)),
+				"matched": strconv.Itoa(subMatched),
+			},
 		})
 	}
 

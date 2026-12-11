@@ -531,8 +531,7 @@ func CollectVisibleVideo(title Title) VisibleVideo {
 		videoTrack.TreeInfo,
 	}, " "))
 
-	dv := videoTrack.StreamFlags&StreamFlagDolbyVision != 0 ||
-		strings.Contains(combined, "dvhe.") ||
+	dv := strings.Contains(combined, "dvhe.") ||
 		strings.Contains(combined, "dvh1.") ||
 		strings.Contains(combined, "dolby vision")
 

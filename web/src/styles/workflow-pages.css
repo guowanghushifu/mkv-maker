@@ -867,13 +867,6 @@ textarea:focus {
   width: 4.5rem;
 }
 
-.review-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.6rem;
-  margin-bottom: 0.85rem;
-}
-
 .review-monitor-hint {
   margin: 0 0 0.85rem;
 }

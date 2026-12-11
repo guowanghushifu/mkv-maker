@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Draft, ParsedBDInfo, SourceEntry } from '../api/types';
 import { ReviewPage } from '../features/review/ReviewPage';
@@ -119,10 +119,10 @@ describe('ReviewPage', () => {
     expect(screen.getByText(/mkvmerge/i).closest('pre')).toHaveClass('scroll-panel');
     expect(screen.getByText(/\[2026-03-30T00:00:01Z\] Progress: 42%/i)).toHaveClass('scroll-panel');
     expect(screen.getByRole('button', { name: /start next remux/i }).closest('.review-actions-secondary')).not.toBeNull();
-    const currentRemuxPanel = screen.getByText(/current remux/i).closest('.job-console') as HTMLElement | null;
+    expect(screen.queryByText(/^Nightcrawler Disc$/i)).toBeNull();
+    expect(screen.queryByText(/^00003\.MPLS$/i)).toBeNull();
+    const currentRemuxPanel = screen.getByText(/current remux/i).closest('.job-console');
     expect(currentRemuxPanel).not.toBeNull();
-    expect(within(currentRemuxPanel!).queryByText(/^Nightcrawler Disc$/i)).toBeNull();
-    expect(within(currentRemuxPanel!).queryByText(/^00003\.MPLS$/i)).toBeNull();
     expect(screen.queryByText(/^Output$/i)).toBeNull();
     expect(currentRemuxPanel?.querySelector('.review-summary-card.review-summary-card-full')).not.toBeNull();
   });
@@ -630,7 +630,7 @@ describe('ReviewPage', () => {
     expect(scrollTopSetter).toHaveBeenCalledWith(240);
   });
 
-  it('renders pre-remux confirmation summary, overwrite conflict banner, and monitor-only mode', () => {
+  it('renders overwrite conflict banner and monitor-only mode without pre-remux summary grid', () => {
     const onConfirmOverwrite = vi.fn();
     const onCancelOverwrite = vi.fn();
     const source: SourceEntry = {
@@ -678,9 +678,7 @@ describe('ReviewPage', () => {
       />
     );
 
-    expect(container.querySelector('.review-summary-grid.review-section-card')).toHaveTextContent(
-      '/remux/Nightcrawler - 2160p.mkv'
-    );
+    expect(container.querySelector('.review-summary-grid')).toBeNull();
     expect(screen.getByRole('alert')).toHaveTextContent('Output File Already Exists');
     fireEvent.click(screen.getByRole('button', { name: /overwrite & start remux/i }));
     expect(onConfirmOverwrite).toHaveBeenCalledTimes(1);

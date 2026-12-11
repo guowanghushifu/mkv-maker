@@ -604,7 +604,6 @@ func TestCollectVisibleVideoAndAudioCodecLong(t *testing.T) {
 				CodecShort:  "MpegH",
 				CodecLong:   "MpegH HEVC Main10@L5.1 (dvhe.07.06 BL+FEL+RPU)",
 				VideoSize:   "3840x2160",
-				StreamFlags: StreamFlagDolbyVision,
 			},
 			{
 				Index:         1,
@@ -653,6 +652,24 @@ func TestCollectVisibleVideoAndAudioCodecLong(t *testing.T) {
 	avcVideo := CollectVisibleVideo(avcTitle)
 	if avcVideo.Codec != "AVC" || avcVideo.Resolution != "1080p" || avcVideo.DolbyVision {
 		t.Fatalf("unexpected AVC video: %+v", avcVideo)
+	}
+
+	nonDVWithFlagTitle := Title{
+		Tracks: []Track{
+			{
+				Index:       0,
+				Type:        "Video",
+				CodecID:     "V_MPEGH/ISO/HEVC",
+				CodecShort:  "MpegH",
+				CodecLong:   "MpegH HEVC Main10@L5.1",
+				VideoSize:   "3840x2160",
+				StreamFlags: 65536,
+			},
+		},
+	}
+	nonDVWithFlag := CollectVisibleVideo(nonDVWithFlagTitle)
+	if nonDVWithFlag.DolbyVision {
+		t.Fatalf("expected DolbyVision=false without dvhe/dvh1/dolby vision text even if StreamFlags=65536, got %+v", nonDVWithFlag)
 	}
 }
 
