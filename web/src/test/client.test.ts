@@ -191,7 +191,6 @@ describe('createApiClient bdinfo error handling', () => {
           outputDir: '/remux',
           title: 'Nightcrawler',
           dvMergeEnabled: true,
-          segmentPaths: ['/bd_input/Nightcrawler/BDMV/STREAM/00001.m2ts'],
           video: {
             name: 'Main Video',
             codec: 'HEVC',
@@ -223,28 +222,6 @@ describe('createApiClient bdinfo error handling', () => {
           makemkv: {
             playlistName: '00800.MPLS',
             titleId: 0,
-            audio: [
-              {
-                id: 'A1',
-                sourceIndex: 7,
-                name: 'English Atmos',
-                language: 'eng',
-                codecLabel: 'TrueHD.7.1',
-                selected: true,
-                default: true,
-              },
-            ],
-            subtitles: [
-              {
-                id: 'S1',
-                sourceIndex: 12,
-                name: 'English PGS',
-                language: 'eng',
-                selected: true,
-                default: false,
-                forced: true,
-              },
-            ],
           },
           bdinfo: parsedBdinfo,
         }),
@@ -274,8 +251,6 @@ describe('createApiClient bdinfo error handling', () => {
       makemkv: {
         playlistName: '00800.MPLS',
         titleId: 0,
-        audio: [{ id: 'A1', sourceIndex: 7 }],
-        subtitles: [{ id: 'S1', sourceIndex: 12, forced: true }],
       },
     });
     expect('bdinfo' in resolved.draft).toBe(false);

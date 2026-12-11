@@ -288,14 +288,30 @@ func (r *JobRunner) defaultRunMakeMKVDirect(
 		return guiserver.ApplyResult{}, err
 	}
 
-	coll, err := guiserver.HydrateCollection(ctx, client)
-	if err != nil {
-		return guiserver.ApplyResult{}, fmt.Errorf("hydrate makemkv title collection: %w", err)
-	}
-
-	targetTitle, targetIdx, err := resolveDirectTargetTitle(coll, draft)
-	if err != nil {
-		return guiserver.ApplyResult{}, err
+	var coll guiserver.TitleCollection
+	var targetTitle guiserver.Title
+	var targetIdx int
+	if strings.TrimSpace(draft.Playlist) != "" {
+		coll, targetTitle, err = guiserver.HydrateCollectionForPlaylist(ctx, client, draft.Playlist)
+		if err != nil {
+			return guiserver.ApplyResult{}, fmt.Errorf("hydrate makemkv title for playlist %q: %w", draft.Playlist, err)
+		}
+		targetIdx = targetTitle.Index
+		for i, candidate := range coll.Titles {
+			if candidate.Handle == targetTitle.Handle {
+				targetIdx = i
+				break
+			}
+		}
+	} else {
+		coll, err = guiserver.HydrateCollection(ctx, client)
+		if err != nil {
+			return guiserver.ApplyResult{}, fmt.Errorf("hydrate makemkv title collection: %w", err)
+		}
+		targetTitle, targetIdx, err = resolveDirectTargetTitle(coll, draft)
+		if err != nil {
+			return guiserver.ApplyResult{}, err
+		}
 	}
 
 	spec, err := buildDirectExportSpec(draft, targetTitle, targetIdx)
@@ -669,7 +685,6 @@ type executionPayload struct {
 		Title        string          `json:"title"`
 		PlaylistName string          `json:"playlistName"`
 		EnableDV     bool            `json:"dvMergeEnabled"`
-		SegmentPaths []string        `json:"segmentPaths"`
 		Video        VideoTrack      `json:"video"`
 		Audio        []AudioTrack    `json:"audio"`
 		Subtitles    []SubtitleTrack `json:"subtitles"`
@@ -759,7 +774,6 @@ func buildExecutionDraft(req StartRequest) (Draft, error) {
 		MakeMKVSourcePath: makeMKVSourcePath,
 		OutputPath:        outputPath,
 		EnableDV:          payload.Draft.EnableDV,
-		SegmentPaths:      payload.Draft.SegmentPaths,
 		Video:             payload.Draft.Video,
 		Audio:             payload.Draft.Audio,
 		Subtitles:         payload.Draft.Subtitles,
@@ -775,7 +789,7 @@ func validateMakeMKVCache(draft Draft, sourceType string) error {
 	if sourceType != "" && !strings.EqualFold(sourceType, "bdmv") && !strings.EqualFold(sourceType, "iso") {
 		return nil
 	}
-	if strings.TrimSpace(draft.MakeMKV.PlaylistName) == "" && draft.MakeMKV.TitleID == 0 && len(draft.MakeMKV.Audio) == 0 && len(draft.MakeMKV.Subtitles) == 0 {
+	if strings.TrimSpace(draft.MakeMKV.PlaylistName) == "" && draft.MakeMKV.TitleID == 0 {
 		return errors.New("makemkv cache is required for bdmv/iso remux")
 	}
 	if !strings.EqualFold(strings.TrimSpace(draft.MakeMKV.PlaylistName), strings.TrimSpace(draft.Playlist)) {

@@ -47,8 +47,6 @@ const draft = {
   makemkv: {
     playlistName: '00800.MPLS',
     titleId: 0,
-    audio: [{ id: 'A1', sourceIndex: 0, name: 'English', language: 'eng', selected: true, default: true }],
-    subtitles: [{ id: 'S1', sourceIndex: 0, name: 'English', language: 'eng', selected: true, default: true }],
   },
 };
 

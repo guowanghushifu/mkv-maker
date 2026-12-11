@@ -161,6 +161,55 @@ func HydrateCollection(ctx context.Context, client *Client) (TitleCollection, er
 	return coll, nil
 }
 
+// HydrateCollectionForPlaylist locates the Title matching playlistName by querying only
+// AttrSourceFileName until a match is found, then hydrates only that matched Title while
+// keeping lightweight handle stubs for all other Titles so ApplyExportSelection can disable them.
+func HydrateCollectionForPlaylist(ctx context.Context, client *Client, playlistName string) (TitleCollection, Title, error) {
+	if client == nil {
+		return TitleCollection{}, Title{}, errors.New("guiserver client is required")
+	}
+	target := normalizePlaylistName(playlistName)
+	if target == "" {
+		return TitleCollection{}, Title{}, errors.New("playlist name is required")
+	}
+
+	raw := client.RawTitleCollection()
+	coll := TitleCollection{
+		Handle: raw.Handle,
+		Titles: make([]Title, len(raw.Titles)),
+	}
+	matchedIdx := -1
+
+	for i, rawTitle := range raw.Titles {
+		coll.Titles[i] = Title{
+			Index:  rawTitle.Index,
+			Handle: rawTitle.Handle,
+		}
+		if matchedIdx >= 0 {
+			continue
+		}
+		srcInfo, err := client.GetUiItemInfo(ctx, rawTitle.Handle, AttrSourceFileName)
+		if err != nil {
+			return TitleCollection{}, Title{}, fmt.Errorf("get title %d source filename: %w", rawTitle.Index, err)
+		}
+		coll.Titles[i].SourceFileName = srcInfo.Value
+		if normalizePlaylistName(srcInfo.Value) == target {
+			matchedIdx = i
+		}
+	}
+
+	if matchedIdx < 0 {
+		return TitleCollection{}, Title{}, fmt.Errorf("playlist %s not found in title collection", target)
+	}
+
+	hydrated, err := hydrateTitle(ctx, client, raw.Titles[matchedIdx])
+	if err != nil {
+		return TitleCollection{}, Title{}, err
+	}
+	coll.Titles[matchedIdx] = hydrated
+	return coll, hydrated, nil
+}
+
 func hydrateTitle(ctx context.Context, client *Client, raw RawTitle) (Title, error) {
 	state, err := client.GetUiItemState(ctx, raw.Handle)
 	if err != nil {
@@ -463,6 +512,9 @@ func isHiddenTrack(track Track) bool {
 }
 
 func isCompatibilityAudioTrack(previous, current Track) bool {
+	if current.Enabled && previous.StreamFlags&StreamFlagHasCoreAudio == 0 {
+		return false
+	}
 	if current.Index != previous.Index+1 {
 		return false
 	}

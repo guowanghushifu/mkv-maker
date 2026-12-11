@@ -321,3 +321,30 @@ Presentation Graphics           Chinese     �
 	}
 }
 
+func TestParseKeepsLabelAndLanguageSlicesAlignedWhenTrackHasEmptyLabel(t *testing.T) {
+	raw := `PLAYLIST: 00805.MPLS
+AUDIO: /
+AUDIO: English / Dolby Digital Audio / 5.1
+SUBTITLE: /
+SUBTITLE: Chinese / 简体中文`
+
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	if len(parsed.AudioLabels) != len(parsed.AudioLanguages) || len(parsed.AudioLabels) != len(parsed.AudioSourceIndexes) {
+		t.Fatalf("expected audio slices to have equal lengths, got labels=%+v langs=%+v indexes=%+v",
+			parsed.AudioLabels, parsed.AudioLanguages, parsed.AudioSourceIndexes)
+	}
+	if len(parsed.SubtitleLabels) != len(parsed.SubtitleLanguages) || len(parsed.SubtitleLabels) != len(parsed.SubtitleSourceIndexes) {
+		t.Fatalf("expected subtitle slices to have equal lengths, got labels=%+v langs=%+v indexes=%+v",
+			parsed.SubtitleLabels, parsed.SubtitleLanguages, parsed.SubtitleSourceIndexes)
+	}
+	if !reflect.DeepEqual(parsed.AudioLabels, []string{"", "English Dolby Digital Audio"}) {
+		t.Fatalf("expected empty placeholder label before English audio, got %+v", parsed.AudioLabels)
+	}
+	if !reflect.DeepEqual(parsed.SubtitleLabels, []string{"", "简体中文"}) {
+		t.Fatalf("expected empty placeholder label before Chinese subtitle, got %+v", parsed.SubtitleLabels)
+	}
+}
+

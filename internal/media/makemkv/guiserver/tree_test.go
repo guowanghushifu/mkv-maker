@@ -92,7 +92,7 @@ func TestCollectVisibleTracksFilteringAndCodecLabels(t *testing.T) {
 				Index:         4,
 				Handle:        0x105,
 				Type:          "Audio",
-				Enabled:       true,
+				Enabled:       false,
 				LangCode:      "chi",
 				LangName:      "Chinese",
 				CodecID:       "A_DTS",
@@ -364,4 +364,230 @@ func TestApplyExportSelectionStrictOrderAndFallbacks(t *testing.T) {
 	if !reflect.DeepEqual(calls, wantSeq) {
 		t.Fatalf("RPC call sequence mismatch:\ngot:  %+v\nwant: %+v", calls, wantSeq)
 	}
+}
+
+func TestCollectVisibleTracksPreservesStandaloneDiscreteAC3AfterEAC3(t *testing.T) {
+	t.Run("preserves enabled discrete AC3 5.1 after EAC3 7.1 when HasCoreAudio flag absent", func(t *testing.T) {
+		title := Title{
+			Tracks: []Track{
+				{Index: 0, Handle: 0x100, Type: "Video", Enabled: true},
+				{Index: 1, Handle: 0x101, Type: "Audio", Enabled: true, LangCode: "fre", CodecID: "A_EAC3", CodecShort: "DD+", AudioChannels: 8, ChannelLayout: "7.1"},
+				{Index: 2, Handle: 0x102, Type: "Audio", Enabled: true, LangCode: "fre", CodecID: "A_AC3", CodecShort: "DD", AudioChannels: 6, ChannelLayout: "5.1"},
+			},
+		}
+
+		audio, _ := CollectVisibleTracks(title)
+		if len(audio) != 2 {
+			t.Fatalf("expected both French EAC3 7.1 and discrete AC3 5.1 to remain visible, got %+v", audio)
+		}
+		if audio[0].Handle != 0x101 || audio[1].Handle != 0x102 {
+			t.Fatalf("unexpected visible track handles: %+v", audio)
+		}
+	})
+
+	t.Run("filters embedded core when predecessor declares StreamFlagHasCoreAudio", func(t *testing.T) {
+		title := Title{
+			Tracks: []Track{
+				{Index: 0, Handle: 0x100, Type: "Video", Enabled: true},
+				{Index: 1, Handle: 0x101, Type: "Audio", Enabled: true, LangCode: "eng", CodecID: "A_TRUEHD", CodecShort: "TrueHD", AudioChannels: 8, StreamFlags: StreamFlagHasCoreAudio},
+				{Index: 2, Handle: 0x102, Type: "Audio", Enabled: true, LangCode: "eng", CodecID: "A_AC3", CodecShort: "DD", AudioChannels: 6},
+			},
+		}
+
+		audio, _ := CollectVisibleTracks(title)
+		if len(audio) != 1 || audio[0].Handle != 0x101 {
+			t.Fatalf("expected core AC3 child to be filtered, got %+v", audio)
+		}
+	})
+
+	t.Run("filters disabled DTS compatibility core without flags", func(t *testing.T) {
+		title := Title{
+			Tracks: []Track{
+				{Index: 0, Handle: 0x100, Type: "Video", Enabled: true},
+				{Index: 1, Handle: 0x101, Type: "Audio", Enabled: true, LangCode: "chi", CodecID: "A_DTS", CodecShort: "DTS-HD MA", AudioChannels: 8},
+				{Index: 2, Handle: 0x102, Type: "Audio", Enabled: false, LangCode: "chi", CodecID: "A_DTS", CodecShort: "DTS", AudioChannels: 6},
+			},
+		}
+
+		audio, _ := CollectVisibleTracks(title)
+		if len(audio) != 1 || audio[0].Handle != 0x101 {
+			t.Fatalf("expected disabled DTS core to be filtered, got %+v", audio)
+		}
+	})
+}
+
+func TestHydrateCollectionForPlaylistOnlyHydratesMatchingTitle(t *testing.T) {
+	prClient, pwServer := io.Pipe()
+	prServer, pwClient := io.Pipe()
+
+	type fakeTrack struct {
+		handle uint64
+		attrs  map[uint32]string
+	}
+	type fakeTitle struct {
+		handle uint64
+		source string
+		tracks []fakeTrack
+	}
+
+	titles := []fakeTitle{
+		{
+			handle: 0x100,
+			source: "00001.mpls",
+			tracks: []fakeTrack{{handle: 0x1001, attrs: map[uint32]string{AttrType: "Video"}}},
+		},
+		{
+			handle: 0x200,
+			source: "00800.MPLS",
+			tracks: []fakeTrack{
+				{handle: 0x2001, attrs: map[uint32]string{AttrType: "Video", AttrCodecShort: "HEVC"}},
+				{handle: 0x2002, attrs: map[uint32]string{AttrType: "Audio", AttrLangCode: "eng", AttrCodecShort: "TrueHD", AttrAudioChannelLayoutName: "7.1"}},
+			},
+		},
+		{
+			handle: 0x300,
+			source: "00002.mpls",
+			tracks: []fakeTrack{{handle: 0x3001, attrs: map[uint32]string{AttrType: "Video"}}},
+		},
+	}
+
+	var mu sync.Mutex
+	var queried []uint64
+	var sourceQueried []uint64
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		defer pwServer.Close()
+
+		_, _ = pwServer.Write([]byte("A0001:pipe$"))
+		_, _ = pwServer.Write([]byte{0xaa})
+		var ack [1]byte
+		if _, err := io.ReadFull(prServer, ack[:]); err != nil {
+			return
+		}
+
+		scratch := make([]byte, DefaultScratchSize)
+		for {
+			cmd, args, _, err := RecvCmd(prServer, scratch)
+			if err != nil {
+				return
+			}
+			switch cmd {
+			case CmdCallAppGetString:
+				_ = SendCmd(pwServer, CmdReturn, []uint32{0}, nil)
+			case CmdCallOpenFile:
+				_ = SendCmd(pwServer, CmdBackEnterJobMode, []uint32{0}, nil)
+				_, _, _, _ = RecvCmd(prServer, scratch)
+				_ = SendCmd(pwServer, CmdReturn, []uint32{1}, nil)
+			case CmdCallOnIdle:
+				_ = SendCmd(pwServer, CmdBackSetTitleCollInfo, []uint32{0x1, 0, uint32(len(titles))}, nil)
+				_, _, _, _ = RecvCmd(prServer, scratch)
+				for i, title := range titles {
+					loT, hiT := EncodeHandle(title.handle)
+					_ = SendCmd(pwServer, CmdBackSetTitleInfo, []uint32{uint32(i), loT, hiT, uint32(len(title.tracks)), 0, 0, 0}, nil)
+					_, _, _, _ = RecvCmd(prServer, scratch)
+					for j, track := range title.tracks {
+						loK, hiK := EncodeHandle(track.handle)
+						_ = SendCmd(pwServer, CmdBackSetTrackInfo, []uint32{uint32(i), uint32(j), loK, hiK}, nil)
+						_, _, _, _ = RecvCmd(prServer, scratch)
+					}
+				}
+				_ = SendCmd(pwServer, CmdBackLeaveJobMode, nil, nil)
+				_, _, _, _ = RecvCmd(prServer, scratch)
+				_ = SendCmd(pwServer, CmdReturn, nil, nil)
+			case CmdCallGetUiItemState:
+				h := DecodeHandle(args[0], args[1])
+				mu.Lock()
+				queried = append(queried, h)
+				mu.Unlock()
+				_ = SendCmd(pwServer, CmdReturn, []uint32{UiItemStateEnabled}, nil)
+			case CmdCallGetUiItemInfo:
+				h := DecodeHandle(args[0], args[1])
+				attr := args[2]
+				mu.Lock()
+				queried = append(queried, h)
+				if attr == AttrSourceFileName {
+					sourceQueried = append(sourceQueried, h)
+				}
+				mu.Unlock()
+				val := ""
+				for _, title := range titles {
+					if title.handle == h && attr == AttrSourceFileName {
+						val = title.source
+					}
+					for _, tr := range title.tracks {
+						if tr.handle == h {
+							val = tr.attrs[attr]
+						}
+					}
+				}
+				if val != "" {
+					_ = SendCmd(pwServer, CmdReturn, []uint32{0, 1, 0}, EncodeCStr(val))
+				} else {
+					_ = SendCmd(pwServer, CmdReturn, []uint32{0, 0, 0}, nil)
+				}
+			case CmdCallSignalExit:
+				_ = SendCmd(pwServer, CmdReturn, nil, nil)
+				return
+			default:
+				_ = SendCmd(pwServer, CmdReturn, []uint32{0}, nil)
+			}
+		}
+	}()
+
+	client, err := OpenStreams(context.Background(), prClient, pwClient, Config{})
+	if err != nil {
+		t.Fatalf("OpenStreams error: %v", err)
+	}
+	defer func() {
+		_ = client.Close()
+		<-serverDone
+	}()
+
+	if err := client.OpenFile(context.Background(), "/fake/disc/BDMV/index.bdmv", 0); err != nil {
+		t.Fatalf("OpenFile error: %v", err)
+	}
+
+	coll, target, err := HydrateCollectionForPlaylist(context.Background(), client, "00800.MPLS")
+	if err != nil {
+		t.Fatalf("HydrateCollectionForPlaylist returned error: %v", err)
+	}
+	if target.Handle != 0x200 || len(target.Tracks) != 2 {
+		t.Fatalf("unexpected target title: %+v", target)
+	}
+	if len(coll.Titles) != 3 || coll.Titles[0].Handle != 0x100 || coll.Titles[1].Handle != 0x200 || coll.Titles[2].Handle != 0x300 {
+		t.Fatalf("expected all title stubs preserved for disabling, got %+v", coll.Titles)
+	}
+
+	mu.Lock()
+	queriedCopy := append([]uint64(nil), queried...)
+	sourceQueriedCopy := append([]uint64(nil), sourceQueried...)
+	mu.Unlock()
+
+	for _, h := range queriedCopy {
+		if h == 0x1001 || h == 0x3001 || h == 0x300 {
+			t.Fatalf("unexpected IPC query for non-target handle %#x (queried=%v)", h, queriedCopy)
+		}
+	}
+	if !reflect.DeepEqual(sourceQueriedCopy, []uint64{0x100, 0x200, 0x200}) {
+		t.Fatalf("expected AttrSourceFileName queries only on [0x100, 0x200 (scan), 0x200 (hydrate)], got %v", sourceQueriedCopy)
+	}
+
+	if _, _, err := HydrateCollectionForPlaylist(context.Background(), client, "00999.MPLS"); err == nil || !containsString(err.Error(), "00999.MPLS") {
+		t.Fatalf("expected missing playlist error for 00999.MPLS, got %v", err)
+	}
+}
+
+func containsString(s, substr string) bool {
+	return len(substr) == 0 || (len(s) >= len(substr) && indexString(s, substr) >= 0)
+}
+
+func indexString(s, substr string) int {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return i
+		}
+	}
+	return -1
 }

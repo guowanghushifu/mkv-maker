@@ -7,7 +7,6 @@ type Draft struct {
 	Playlist          string
 	OutputPath        string
 	EnableDV          bool
-	SegmentPaths      []string
 	Video             VideoTrack
 	Audio             []AudioTrack
 	Subtitles         []SubtitleTrack
@@ -15,10 +14,8 @@ type Draft struct {
 }
 
 type MakeMKVTitleCache struct {
-	PlaylistName string
-	TitleID      int
-	Audio        []AudioTrack
-	Subtitles    []SubtitleTrack
+	PlaylistName string `json:"playlistName"`
+	TitleID      int    `json:"titleId"`
 }
 
 type VideoTrack struct {

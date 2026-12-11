@@ -201,10 +201,7 @@ func Parse(rawText string) (Parsed, error) {
 		if row.Hidden {
 			continue
 		}
-		label := buildAudioLabel(row)
-		if label != "" {
-			parsed.AudioLabels = append(parsed.AudioLabels, label)
-		}
+		parsed.AudioLabels = append(parsed.AudioLabels, buildAudioLabel(row))
 		parsed.AudioLanguages = append(parsed.AudioLanguages, row.Language)
 		parsed.AudioSourceIndexes = append(parsed.AudioSourceIndexes, i)
 	}
@@ -212,10 +209,7 @@ func Parse(rawText string) (Parsed, error) {
 		if row.Hidden {
 			continue
 		}
-		label := buildSubtitleLabel(row)
-		if label != "" {
-			parsed.SubtitleLabels = append(parsed.SubtitleLabels, label)
-		}
+		parsed.SubtitleLabels = append(parsed.SubtitleLabels, buildSubtitleLabel(row))
 		parsed.SubtitleLanguages = append(parsed.SubtitleLanguages, row.Language)
 		parsed.SubtitleSourceIndexes = append(parsed.SubtitleSourceIndexes, i)
 	}

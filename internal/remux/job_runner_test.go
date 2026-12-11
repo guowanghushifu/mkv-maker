@@ -709,15 +709,12 @@ func TestBuildExecutionDraftPreservesMakeMKVCacheAndSourceIndexes(t *testing.T) 
 				"title":          "Disc",
 				"playlistName":   "00801.MPLS",
 				"dvMergeEnabled": true,
-				"segmentPaths":   []string{"/bd_input/Disc/BDMV/STREAM/00001.m2ts"},
 				"video":          map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p", "hdrType": "DV.HDR"},
 				"audio":          []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English Atmos", "language": "eng", "codecLabel": "TrueHD.7.1", "default": true, "selected": true}},
 				"subtitles":      []any{map[string]any{"id": "S1", "sourceIndex": 1, "name": "English", "language": "eng", "default": false, "selected": true, "forced": true}},
 				"makemkv": map[string]any{
 					"playlistName": "00801.MPLS",
 					"titleId":      3,
-					"audio":        []any{map[string]any{"id": "A1", "sourceIndex": 0, "name": "English Atmos", "language": "eng", "codecLabel": "TrueHD.7.1", "default": true, "selected": true}},
-					"subtitles":    []any{map[string]any{"id": "S1", "sourceIndex": 1, "name": "English", "language": "eng", "default": false, "selected": true, "forced": true}},
 				},
 			},
 			"outputPath": "/remux/Disc.mkv",
@@ -736,12 +733,6 @@ func TestBuildExecutionDraftPreservesMakeMKVCacheAndSourceIndexes(t *testing.T) 
 	}
 	if len(draft.Subtitles) != 1 || draft.Subtitles[0].SourceIndex != 1 {
 		t.Fatalf("expected subtitle sourceIndex to be preserved, got %+v", draft.Subtitles)
-	}
-	if len(draft.MakeMKV.Audio) != 1 || draft.MakeMKV.Audio[0].SourceIndex != 0 {
-		t.Fatalf("expected MakeMKV audio cache to preserve sourceIndex, got %+v", draft.MakeMKV.Audio)
-	}
-	if len(draft.MakeMKV.Subtitles) != 1 || draft.MakeMKV.Subtitles[0].SourceIndex != 1 {
-		t.Fatalf("expected MakeMKV subtitle cache to preserve sourceIndex, got %+v", draft.MakeMKV.Subtitles)
 	}
 }
 

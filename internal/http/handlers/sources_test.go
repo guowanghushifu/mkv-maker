@@ -249,8 +249,6 @@ func TestSourcesHandlerResolveBuildsFrontendDraftFromParsedBDInfo(t *testing.T) 
 			Cache: remux.MakeMKVTitleCache{
 				PlaylistName: "00800.MPLS",
 				TitleID:      0,
-				Audio:        []remux.AudioTrack{{ID: "A1", Name: "English Atmos", Language: "eng", CodecLabel: "TrueHD.7.1", Default: true, Selected: true, SourceIndex: 0}},
-				Subtitles:    []remux.SubtitleTrack{{ID: "S1", Name: "国配简体特效", Language: "chi", Default: true, Selected: true, SourceIndex: 0}},
 			},
 		},
 		path: &inspectedPath,
@@ -278,12 +276,11 @@ func TestSourcesHandlerResolveBuildsFrontendDraftFromParsedBDInfo(t *testing.T) 
 	}
 
 	var body struct {
-		SourceID       string   `json:"sourceId"`
-		PlaylistName   string   `json:"playlistName"`
-		OutputDir      string   `json:"outputDir"`
-		Title          string   `json:"title"`
-		DVMergeEnabled bool     `json:"dvMergeEnabled"`
-		SegmentPaths   []string `json:"segmentPaths"`
+		SourceID       string `json:"sourceId"`
+		PlaylistName   string `json:"playlistName"`
+		OutputDir      string `json:"outputDir"`
+		Title          string `json:"title"`
+		DVMergeEnabled bool   `json:"dvMergeEnabled"`
 		Video          struct {
 			Name       string `json:"name"`
 			Codec      string `json:"codec"`
@@ -310,24 +307,6 @@ func TestSourcesHandlerResolveBuildsFrontendDraftFromParsedBDInfo(t *testing.T) 
 		MakeMKV struct {
 			PlaylistName string `json:"playlistName"`
 			TitleID      int    `json:"titleId"`
-			Audio        []struct {
-				ID          string `json:"id"`
-				SourceIndex int    `json:"sourceIndex"`
-				Name        string `json:"name"`
-				CodecLabel  string `json:"codecLabel"`
-				Language    string `json:"language"`
-				Selected    bool   `json:"selected"`
-				Default     bool   `json:"default"`
-			} `json:"audio"`
-			Subtitles []struct {
-				ID          string `json:"id"`
-				SourceIndex int    `json:"sourceIndex"`
-				Name        string `json:"name"`
-				Language    string `json:"language"`
-				Selected    bool   `json:"selected"`
-				Default     bool   `json:"default"`
-				Forced      bool   `json:"forced"`
-			} `json:"subtitles"`
 		} `json:"makemkv"`
 	}
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
@@ -350,9 +329,6 @@ func TestSourcesHandlerResolveBuildsFrontendDraftFromParsedBDInfo(t *testing.T) 
 	}
 	if !body.DVMergeEnabled {
 		t.Fatal("expected dvMergeEnabled to be true")
-	}
-	if len(body.SegmentPaths) != 1 || !strings.HasSuffix(strings.ToLower(body.SegmentPaths[0]), "/bdmv/stream/00005.m2ts") {
-		t.Fatalf("expected segment path from FILES section, got %+v", body.SegmentPaths)
 	}
 	if body.Video.Codec != "HEVC" || body.Video.Resolution != "2160p" || body.Video.HDRType != "DV.HDR" {
 		t.Fatalf("unexpected video %+v", body.Video)
@@ -389,18 +365,6 @@ func TestSourcesHandlerResolveBuildsFrontendDraftFromParsedBDInfo(t *testing.T) 
 	}
 	if body.MakeMKV.PlaylistName != "00800.MPLS" || body.MakeMKV.TitleID != 0 {
 		t.Fatalf("expected MakeMKV cache metadata, got %+v", body.MakeMKV)
-	}
-	if len(body.MakeMKV.Audio) != 1 || body.MakeMKV.Audio[0].ID != "A1" || body.MakeMKV.Audio[0].SourceIndex != 0 {
-		t.Fatalf("expected raw MakeMKV cache audio payload, got %+v", body.MakeMKV.Audio)
-	}
-	if body.MakeMKV.Audio[0].Name != "English Atmos" || body.MakeMKV.Audio[0].CodecLabel != "TrueHD.7.1" || body.MakeMKV.Audio[0].Language != "eng" || !body.MakeMKV.Audio[0].Selected || !body.MakeMKV.Audio[0].Default {
-		t.Fatalf("expected raw MakeMKV cache audio track fields, got %+v", body.MakeMKV.Audio[0])
-	}
-	if len(body.MakeMKV.Subtitles) != 1 || body.MakeMKV.Subtitles[0].ID != "S1" || body.MakeMKV.Subtitles[0].SourceIndex != 0 {
-		t.Fatalf("expected raw MakeMKV cache subtitle payload, got %+v", body.MakeMKV.Subtitles)
-	}
-	if body.MakeMKV.Subtitles[0].Name != "国配简体特效" || body.MakeMKV.Subtitles[0].Language != "chi" || !body.MakeMKV.Subtitles[0].Selected || !body.MakeMKV.Subtitles[0].Default {
-		t.Fatalf("expected raw MakeMKV cache subtitle track fields, got %+v", body.MakeMKV.Subtitles[0])
 	}
 }
 
@@ -446,25 +410,7 @@ func TestSourcesHandlerResolveReturnsMakeMKVAudioCodecLabel(t *testing.T) {
 	}
 }
 
-func TestBuildResolveTracksDoesNotInferAudioCodecLabelFromName(t *testing.T) {
-	tracks := buildResolveTracks(
-		[]string{"English Dolby Digital Plus Audio"},
-		[]string{"English"},
-		nil,
-		[]string{""},
-		[]string{"A1"},
-		false,
-	)
-
-	if len(tracks) != 1 {
-		t.Fatalf("expected 1 track, got %d", len(tracks))
-	}
-	if tracks[0].CodecLabel != "" {
-		t.Fatalf("expected empty codec label to remain empty, got %q", tracks[0].CodecLabel)
-	}
-}
-
-func TestSourcesHandlerResolvePreservesEmptyMakeMKVAudioCodecLabelsInResponseAndCache(t *testing.T) {
+func TestSourcesHandlerResolvePreservesEmptyMakeMKVAudioCodecLabelsInResponse(t *testing.T) {
 	inputRoot := t.TempDir()
 	sourceID := "FallbackCodecDisc"
 	sourcePath := filepath.Join(inputRoot, sourceID)
@@ -498,10 +444,8 @@ func TestSourcesHandlerResolvePreservesEmptyMakeMKVAudioCodecLabelsInResponseAnd
 			CodecLabel string `json:"codecLabel"`
 		} `json:"audio"`
 		MakeMKV struct {
-			Audio []struct {
-				Name       string `json:"name"`
-				CodecLabel string `json:"codecLabel"`
-			} `json:"audio"`
+			PlaylistName string `json:"playlistName"`
+			TitleID      int    `json:"titleId"`
 		} `json:"makemkv"`
 	}
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
@@ -510,8 +454,8 @@ func TestSourcesHandlerResolvePreservesEmptyMakeMKVAudioCodecLabelsInResponseAnd
 	if len(body.Audio) != 1 || body.Audio[0].Name != "English Dolby Digital Plus Audio" || body.Audio[0].CodecLabel != "" {
 		t.Fatalf("expected top-level audio to preserve empty MakeMKV codec label, got %+v", body.Audio)
 	}
-	if len(body.MakeMKV.Audio) != 1 || body.MakeMKV.Audio[0].Name != "English DD+ Stereo" || body.MakeMKV.Audio[0].CodecLabel != "" {
-		t.Fatalf("expected raw MakeMKV cache audio to preserve empty codec label, got %+v", body.MakeMKV.Audio)
+	if body.MakeMKV.PlaylistName != "00800.MPLS" {
+		t.Fatalf("expected makemkv playlist metadata, got %+v", body.MakeMKV)
 	}
 }
 
@@ -588,21 +532,18 @@ func TestSourcesHandlerResolveSerializesEmptyTracksAsJSONArrays(t *testing.T) {
 	}
 
 	var makemkv struct {
-		Audio     json.RawMessage `json:"audio"`
-		Subtitles json.RawMessage `json:"subtitles"`
+		PlaylistName string `json:"playlistName"`
+		TitleID      int    `json:"titleId"`
 	}
 	if err := json.Unmarshal(body["makemkv"], &makemkv); err != nil {
 		t.Fatalf("decode makemkv failed: %v", err)
 	}
-	if string(makemkv.Audio) != "[]" {
-		t.Fatalf("expected makemkv audio to serialize as [], got %s", string(makemkv.Audio))
-	}
-	if string(makemkv.Subtitles) != "[]" {
-		t.Fatalf("expected makemkv subtitles to serialize as [], got %s", string(makemkv.Subtitles))
+	if makemkv.PlaylistName != "00800.MPLS" {
+		t.Fatalf("expected makemkv playlist 00800.MPLS, got %+v", makemkv)
 	}
 }
 
-func TestSourcesHandlerResolveBuildsRawMakeMKVCacheFromInspectionTracksWhenCacheMissing(t *testing.T) {
+func TestSourcesHandlerResolveBuildsMakeMKVCacheMetadataFromInspection(t *testing.T) {
 	inputRoot := t.TempDir()
 	sourceID := "RawCacheDisc"
 	sourcePath := filepath.Join(inputRoot, sourceID)
@@ -616,6 +557,7 @@ func TestSourcesHandlerResolveBuildsRawMakeMKVCacheFromInspectionTracksWhenCache
 
 	h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{items: []media.SourceEntry{{ID: sourceID, Name: sourceID, Path: sourcePath, Type: media.SourceBDMV}}}, stubPlaylistInspector{
 		result: MakeMKVInspection{
+			TitleID:      4,
 			PlaylistName: "00800.MPLS",
 			Audio:        []resolveTrack{{ID: "A1", Name: "Raw Audio", Language: "eng", CodecLabel: "DTS.5.1", Selected: true, Default: true, SourceIndex: 2}},
 			Subtitles:    []resolveTrack{{ID: "S1", Name: "Raw Subtitle", Language: "eng", Selected: true, Default: false, Forced: true, SourceIndex: 4}},
@@ -639,16 +581,8 @@ func TestSourcesHandlerResolveBuildsRawMakeMKVCacheFromInspectionTracksWhenCache
 			Name string `json:"name"`
 		} `json:"subtitles"`
 		MakeMKV struct {
-			Audio []struct {
-				Name        string `json:"name"`
-				CodecLabel  string `json:"codecLabel"`
-				SourceIndex int    `json:"sourceIndex"`
-			} `json:"audio"`
-			Subtitles []struct {
-				Name        string `json:"name"`
-				Forced      bool   `json:"forced"`
-				SourceIndex int    `json:"sourceIndex"`
-			} `json:"subtitles"`
+			PlaylistName string `json:"playlistName"`
+			TitleID      int    `json:"titleId"`
 		} `json:"makemkv"`
 	}
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
@@ -660,11 +594,8 @@ func TestSourcesHandlerResolveBuildsRawMakeMKVCacheFromInspectionTracksWhenCache
 	if got := body.Subtitles[0].Name; got != "Overlay Subtitle" {
 		t.Fatalf("expected top-level subtitle name overlay, got %q", got)
 	}
-	if len(body.MakeMKV.Audio) != 1 || body.MakeMKV.Audio[0].Name != "Raw Audio" || body.MakeMKV.Audio[0].CodecLabel != "DTS.5.1" || body.MakeMKV.Audio[0].SourceIndex != 2 {
-		t.Fatalf("expected raw MakeMKV audio synthesized from inspection tracks, got %+v", body.MakeMKV.Audio)
-	}
-	if len(body.MakeMKV.Subtitles) != 1 || body.MakeMKV.Subtitles[0].Name != "Raw Subtitle" || !body.MakeMKV.Subtitles[0].Forced || body.MakeMKV.Subtitles[0].SourceIndex != 4 {
-		t.Fatalf("expected raw MakeMKV subtitles synthesized from inspection tracks, got %+v", body.MakeMKV.Subtitles)
+	if body.MakeMKV.PlaylistName != "00800.MPLS" || body.MakeMKV.TitleID != 4 {
+		t.Fatalf("expected slim makemkv metadata, got %+v", body.MakeMKV)
 	}
 }
 
@@ -721,13 +652,8 @@ func TestSourcesHandlerResolvePreservesRequestLabelAlignmentAndForcedSubtitles(t
 			Forced bool   `json:"forced"`
 		} `json:"subtitles"`
 		MakeMKV struct {
-			Audio []struct {
-				Name string `json:"name"`
-			} `json:"audio"`
-			Subtitles []struct {
-				Name   string `json:"name"`
-				Forced bool   `json:"forced"`
-			} `json:"subtitles"`
+			PlaylistName string `json:"playlistName"`
+			TitleID      int    `json:"titleId"`
 		} `json:"makemkv"`
 	}
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
@@ -736,20 +662,14 @@ func TestSourcesHandlerResolvePreservesRequestLabelAlignmentAndForcedSubtitles(t
 	if got := []string{body.Audio[0].Name, body.Audio[1].Name, body.Audio[2].Name}; !equalStringSlices(got, []string{"English Main", "Track 2", "Commentary"}) {
 		t.Fatalf("expected aligned audio labels, got %+v", got)
 	}
-	if got := []string{body.MakeMKV.Audio[0].Name, body.MakeMKV.Audio[1].Name, body.MakeMKV.Audio[2].Name}; !equalStringSlices(got, []string{"Track 1", "Track 2", "Track 3"}) {
-		t.Fatalf("expected raw makemkv audio labels, got %+v", got)
-	}
 	if got := []string{body.Subtitles[0].Name, body.Subtitles[1].Name, body.Subtitles[2].Name}; !equalStringSlices(got, []string{"Forced English", "Subtitle 2", "Signs"}) {
 		t.Fatalf("expected aligned subtitle labels, got %+v", got)
 	}
 	if !body.Subtitles[0].Forced {
 		t.Fatalf("expected forced subtitle to stay forced in resolve response, got %+v", body.Subtitles[0])
 	}
-	if !body.MakeMKV.Subtitles[0].Forced {
-		t.Fatalf("expected forced subtitle to stay forced in makemkv cache, got %+v", body.MakeMKV.Subtitles[0])
-	}
-	if got := []string{body.MakeMKV.Subtitles[0].Name, body.MakeMKV.Subtitles[1].Name, body.MakeMKV.Subtitles[2].Name}; !equalStringSlices(got, []string{"Subtitle 1", "Subtitle 2", "Subtitle 3"}) {
-		t.Fatalf("expected raw makemkv subtitle labels, got %+v", got)
+	if body.MakeMKV.PlaylistName != "00800.MPLS" {
+		t.Fatalf("expected makemkv playlist 00800.MPLS, got %+v", body.MakeMKV)
 	}
 }
 
@@ -1202,4 +1122,123 @@ func TestSourcesHandlerResolveRejectsOversizedPayload(t *testing.T) {
 	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413, got %d: %s", w.Code, w.Body.String())
 	}
+}
+
+func TestOverlayResolveTrackNamesHardenedAlignment(t *testing.T) {
+	t.Run("realigns with LCS when MakeMKV has extra discrete track in middle", func(t *testing.T) {
+		base := []resolveTrack{
+			{ID: "A1", Name: "MKV Eng", Language: "eng"},
+			{ID: "A2", Name: "MKV Fre 7.1", Language: "fre"},
+			{ID: "A3", Name: "MKV Fre 5.1", Language: "fre"},
+			{ID: "A4", Name: "MKV Spa", Language: "spa"},
+			{ID: "A5", Name: "MKV Ger", Language: "ger"},
+			{ID: "A6", Name: "MKV Chi", Language: "chi"},
+		}
+		labels := []string{"Eng Atmos", "French DDP", "Spanish DTS", "German DDP", "公映国语"}
+		bdLangs := []string{"English", "French", "Spanish", "German", "Chinese"}
+
+		got, matched, mismatch := overlayResolveTrackNames(base, labels, bdLangs)
+		if !mismatch || matched != 5 {
+			t.Fatalf("expected mismatch=true matched=5, got mismatch=%v matched=%d", mismatch, matched)
+		}
+		wantNames := []string{"Eng Atmos", "French DDP", "MKV Fre 5.1", "Spanish DTS", "German DDP", "公映国语"}
+		gotNames := []string{got[0].Name, got[1].Name, got[2].Name, got[3].Name, got[4].Name, got[5].Name}
+		if !equalStringSlices(gotNames, wantNames) {
+			t.Fatalf("expected aligned names %+v, got %+v", wantNames, gotNames)
+		}
+	})
+
+	t.Run("realigns with LCS when BDInfo has an extra track", func(t *testing.T) {
+		base := []resolveTrack{
+			{ID: "S1", Name: "MKV Eng", Language: "eng"},
+			{ID: "S2", Name: "MKV Chi", Language: "chi"},
+		}
+		labels := []string{"English PGS", "French PGS", "简体特效"}
+		bdLangs := []string{"English", "French", "Chinese"}
+
+		got, matched, mismatch := overlayResolveTrackNames(base, labels, bdLangs)
+		if !mismatch || matched != 2 {
+			t.Fatalf("expected mismatch=true matched=2, got mismatch=%v matched=%d", mismatch, matched)
+		}
+		if got[0].Name != "English PGS" || got[1].Name != "简体特效" {
+			t.Fatalf("unexpected aligned subtitle names: %+v", got)
+		}
+	})
+
+	t.Run("refuses blind overwrite on equal count with completely mismatched languages and logs warning", func(t *testing.T) {
+		inputRoot := t.TempDir()
+		sourceID := "WrongBDInfoDisc"
+		sourcePath := filepath.Join(inputRoot, sourceID)
+		playlistPath := filepath.Join(sourcePath, "BDMV", "PLAYLIST", "00800.MPLS")
+		if err := os.MkdirAll(filepath.Dir(playlistPath), 0o755); err != nil {
+			t.Fatalf("mkdir failed: %v", err)
+		}
+		if err := os.WriteFile(playlistPath, buildTestMPLS([]string{"00005"}), 0o644); err != nil {
+			t.Fatalf("write file failed: %v", err)
+		}
+
+		var logBuf bytes.Buffer
+		restoreLogs := captureStandardLogger(&logBuf)
+		defer restoreLogs()
+
+		h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+			items: []media.SourceEntry{{ID: sourceID, Name: sourceID, Path: sourcePath, Type: media.SourceBDMV}},
+		}, stubPlaylistInspector{
+			result: MakeMKVInspection{
+				PlaylistName: "00800.MPLS",
+				Audio: []resolveTrack{
+					{ID: "A1", Name: "MKV English", Language: "eng", SourceIndex: 0},
+					{ID: "A2", Name: "MKV French", Language: "fre", SourceIndex: 1},
+					{ID: "A3", Name: "MKV German", Language: "ger", SourceIndex: 2},
+				},
+			},
+		})
+
+		raw := "PLAYLIST REPORT:\nName: 00800.MPLS\nAUDIO:\nDTS-HD Master Audio  Japanese  2000 kbps  5.1\nDolby Digital Audio  Korean  640 kbps  5.1\nDolby TrueHD Audio  Chinese  3000 kbps  7.1 / 国语"
+		reqBody, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": raw})
+		req := httptest.NewRequest(http.MethodPost, "/api/sources/WrongBDInfoDisc/resolve", bytes.NewReader(reqBody))
+		req.Header.Set("Content-Type", "application/json")
+		req = withRouteParam(req, "id", sourceID)
+		w := httptest.NewRecorder()
+		h.Resolve(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusOK, w.Code, w.Body.String())
+		}
+		var body struct {
+			Audio []struct {
+				Name string `json:"name"`
+			} `json:"audio"`
+		}
+		if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+			t.Fatalf("decode failed: %v", err)
+		}
+		gotNames := []string{body.Audio[0].Name, body.Audio[1].Name, body.Audio[2].Name}
+		if !equalStringSlices(gotNames, []string{"MKV English", "MKV French", "MKV German"}) {
+			t.Fatalf("expected MakeMKV names preserved when languages completely mismatch, got %+v", gotNames)
+		}
+		if !strings.Contains(logBuf.String(), "audio track alignment mismatch") {
+			t.Fatalf("expected alignment mismatch log warning, got %q", logBuf.String())
+		}
+	})
+
+	t.Run("realigns equal count with 1-dropped and 1-inserted shift via LCS", func(t *testing.T) {
+		base := []resolveTrack{
+			{ID: "A1", Name: "MKV Eng", Language: "eng"},
+			{ID: "A2", Name: "MKV Fre", Language: "fre"},
+			{ID: "A3", Name: "MKV Chi", Language: "chi"},
+		}
+		labels := []string{"Eng Atmos", "国语配音", "Jpn LPCM"}
+		bdLangs := []string{"English", "Chinese", "Japanese"}
+
+		got, matched, mismatch := overlayResolveTrackNames(base, labels, bdLangs)
+		if !mismatch || matched != 2 {
+			t.Fatalf("expected mismatch=true matched=2, got mismatch=%v matched=%d", mismatch, matched)
+		}
+		wantNames := []string{"Eng Atmos", "MKV Fre", "国语配音"}
+		gotNames := []string{got[0].Name, got[1].Name, got[2].Name}
+		if !equalStringSlices(gotNames, wantNames) {
+			t.Fatalf("expected shifted LCS alignment %+v, got %+v", wantNames, gotNames)
+		}
+	})
 }

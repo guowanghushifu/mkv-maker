@@ -33,30 +33,6 @@ function createDraft() {
     makemkv: {
       playlistName: '00800.MPLS',
       titleId: 0,
-      audio: [
-        {
-          id: 'A1',
-          sourceIndex: 0,
-          name: 'English Atmos',
-          language: 'eng',
-          codecLabel: 'TrueHD.7.1.Atmos',
-          selected: true,
-          default: true,
-        },
-        {
-          id: 'A2',
-          sourceIndex: 1,
-          name: 'Commentary',
-          language: 'eng',
-          codecLabel: 'DTS-HD.MA.7.1',
-          selected: true,
-          default: false,
-        },
-      ],
-      subtitles: [
-        { id: 'S1', sourceIndex: 0, name: 'English PGS', language: 'eng', selected: true, default: true },
-        { id: 'S2', sourceIndex: 1, name: 'Signs', language: 'eng', selected: true, default: false },
-      ],
     },
   };
 }

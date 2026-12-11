@@ -39,8 +39,6 @@ export type DraftTrack = {
 export type MakeMKVCache = {
   playlistName: string;
   titleId: number;
-  audio: DraftTrack[];
-  subtitles: DraftTrack[];
 };
 
 export type Draft = {
@@ -49,7 +47,6 @@ export type Draft = {
   playlistName?: string;
   outputDir?: string;
   dvMergeEnabled?: boolean;
-  segmentPaths?: string[];
   video: DraftVideo;
   audio: DraftTrack[];
   subtitles: DraftTrack[];

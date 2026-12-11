@@ -323,6 +323,7 @@ func buildHelperTitles(scenario string) []helperItem {
 			},
 			{
 				Handle:   0x2404,
+				Disabled: true,
 				CodeType: 6202,
 				Attrs: map[uint32]string{
 					guiserver.AttrLangCode:               "chi",
@@ -824,55 +825,6 @@ func TestMakeMKVPlaylistInspectorFiltersCoreAudioForcedSubtitlesAndMapsInspectio
 	wantCache := remux.MakeMKVTitleCache{
 		PlaylistName: "00801.MPLS",
 		TitleID:      4,
-		Audio: []remux.AudioTrack{
-			{
-				ID:          "A1",
-				SourceIndex: 0,
-				Name:        "TrueHD Surround 7.1 English",
-				Language:    "eng",
-				CodecLabel:  "TrueHD.7.1",
-				Default:     true,
-				Selected:    true,
-			},
-			{
-				ID:          "A2",
-				SourceIndex: 1,
-				Name:        "DTS-HD MA 7.1 Chinese",
-				Language:    "chi",
-				CodecLabel:  "DTS-HD.MA.7.1",
-				Default:     false,
-				Selected:    true,
-			},
-			{
-				ID:          "A3",
-				SourceIndex: 2,
-				Name:        "Director Commentary",
-				Language:    "eng",
-				CodecLabel:  "DD.2.0",
-				Default:     false,
-				Selected:    true,
-			},
-		},
-		Subtitles: []remux.SubtitleTrack{
-			{
-				ID:          "S1",
-				SourceIndex: 0,
-				Name:        "Chinese",
-				Language:    "chi",
-				Default:     true,
-				Selected:    true,
-				Forced:      true,
-			},
-			{
-				ID:          "S2",
-				SourceIndex: 1,
-				Name:        "English",
-				Language:    "eng",
-				Default:     false,
-				Selected:    true,
-				Forced:      false,
-			},
-		},
 	}
 	if !reflect.DeepEqual(inspection.Cache, wantCache) {
 		t.Fatalf("Cache mismatch:\ngot:  %+v\nwant: %+v", inspection.Cache, wantCache)
