@@ -1957,4 +1957,105 @@ describe('useRemuxWorkflow', () => {
     expect(result.current.currentJob).toBeNull();
     expect(result.current.currentJobLog).toBe('');
   });
+
+  it('handles 409 output_file_exists conflict and supports confirmed overwrite retry + filename reset', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'review',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo,
+        resolveWarnings: [{ code: 'multi_angle_playlist', message: '2 angle titles' }],
+        draft,
+        filenamePreview: 'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv',
+        outputFilename: 'Nightcrawler - 2160p.mkv',
+        filenameEdited: true,
+      })
+    );
+
+    const jobBodies: Record<string, unknown>[] = [];
+    const startedJob = {
+      id: 'job-overwrite-1',
+      sourceName: source.name,
+      outputName: 'Nightcrawler - 2160p.mkv',
+      outputPath: '/remux/Nightcrawler - 2160p.mkv',
+      playlistName: '00800.MPLS',
+      createdAt: '2026-03-29T12:00:00Z',
+      status: 'running',
+      progressPercent: 5,
+    };
+    let activeJob: Record<string, unknown> | null = null;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname;
+        const method = init?.method || 'GET';
+        if (pathname === '/api/session') {
+          return jsonResponse({ authenticated: true, outputDir: '/remux' });
+        }
+        if (pathname === '/api/jobs/current') {
+          return snapshotResponse(activeJob, '', 0, true);
+        }
+        if (pathname === '/api/jobs' && method === 'POST') {
+          const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          jobBodies.push(payload);
+          if (!payload.overwrite) {
+            return jsonResponse(
+              {
+                error: {
+                  code: 'output_file_exists',
+                  message: 'output file already exists',
+                  path: '/remux/Nightcrawler - 2160p.mkv',
+                },
+              },
+              409
+            );
+          }
+          activeJob = startedJob;
+          return jsonResponse(startedJob, 202);
+        }
+        return new Response('', { status: 500 });
+      })
+    );
+
+    const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
+    expect(result.current.resolveWarnings).toEqual([{ code: 'multi_angle_playlist', message: '2 angle titles' }]);
+
+    act(() => {
+      result.current.updateOutputFilename('Bad:Name.mkv');
+    });
+    await act(async () => {
+      await result.current.handleSubmitJob();
+    });
+    expect(result.current.submitError).toContain('cannot contain');
+    expect(jobBodies).toHaveLength(0);
+
+    act(() => {
+      result.current.updateOutputFilename('Nightcrawler - 2160p.mkv');
+    });
+    await act(async () => {
+      await result.current.handleSubmitJob();
+    });
+    expect(result.current.overwriteConflictPath).toBe('/remux/Nightcrawler - 2160p.mkv');
+    expect(result.current.submitError).toBeNull();
+    expect(jobBodies[0].overwrite).toBeUndefined();
+
+    await act(async () => {
+      await result.current.handleSubmitJob({ overwrite: true });
+    });
+    expect(result.current.overwriteConflictPath).toBeNull();
+    expect(result.current.currentJob?.id).toBe('job-overwrite-1');
+    expect(jobBodies[1].overwrite).toBe(true);
+
+    act(() => {
+      result.current.resetOutputFilename();
+    });
+    expect(result.current.filenameEdited).toBe(false);
+    expect(result.current.outputFilename).toBe(result.current.filenamePreview);
+  });
 });

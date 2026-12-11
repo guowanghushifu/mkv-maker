@@ -4,6 +4,7 @@ import type {
   Draft,
   Job,
   ParsedBDInfo,
+  ResolveWarning,
   SessionInfo,
   SourceEntry,
 } from './types';
@@ -12,6 +13,20 @@ export class UnauthorizedError extends Error {
   constructor() {
     super('Unauthorized');
     this.name = 'UnauthorizedError';
+  }
+}
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  path?: string;
+
+  constructor(message: string, status: number, code?: string, path?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.path = path;
   }
 }
 
@@ -47,23 +62,51 @@ function messageFromErrorBody(body: unknown): string | null {
   return null;
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
+function parseErrorDetails(
+  body: unknown,
+  fallbackMessage: string
+): { message: string; code?: string; path?: string } {
+  if (!body || typeof body !== 'object') {
+    return { message: fallbackMessage };
+  }
+
+  const candidate = body as APIErrorBody;
+  if (candidate.error && typeof candidate.error === 'object') {
+    const code = typeof candidate.error.code === 'string' && candidate.error.code.trim()
+      ? candidate.error.code.trim()
+      : undefined;
+    const path = typeof candidate.error.path === 'string' && candidate.error.path.trim()
+      ? candidate.error.path.trim()
+      : undefined;
+    const msg = typeof candidate.error.message === 'string' && candidate.error.message.trim()
+      ? candidate.error.message.trim()
+      : fallbackMessage;
+    return { message: msg, code, path };
+  }
+
+  return {
+    message: messageFromErrorBody(body) || fallbackMessage,
+  };
+}
+
+async function readApiError(response: Response): Promise<ApiError> {
+  const fallback = `Request failed with status ${response.status}`;
   const raw = (await response.text()).trim();
   if (!raw) {
-    return `Request failed with status ${response.status}`;
+    return new ApiError(fallback, response.status);
   }
 
   try {
     const parsed = JSON.parse(raw) as unknown;
-    const message = messageFromErrorBody(parsed);
-    if (message) {
-      return message;
+    const details = parseErrorDetails(parsed, fallback);
+    if (details.message !== fallback || details.code || details.path) {
+      return new ApiError(details.message, response.status, details.code, details.path);
     }
   } catch {
     // Fall through to the plain-text response body.
   }
 
-  return raw;
+  return new ApiError(raw, response.status);
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -82,7 +125,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     throw new UnauthorizedError();
   }
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
+    throw await readApiError(response);
   }
 
   if (response.status === 204) {
@@ -119,11 +162,14 @@ export function createApiClient(basePath = '/api') {
     async resolveSource(
       sourceId: string,
       rawText: string
-    ): Promise<{ draft: Draft; bdinfo: ParsedBDInfo }> {
-      return await request<{ draft: Draft; bdinfo: ParsedBDInfo }>(`${basePath}/sources/resolve`, {
-        method: 'POST',
-        body: JSON.stringify({ sourceId, rawText }),
-      });
+    ): Promise<{ draft: Draft; bdinfo: ParsedBDInfo; warnings?: ResolveWarning[] }> {
+      return await request<{ draft: Draft; bdinfo: ParsedBDInfo; warnings?: ResolveWarning[] }>(
+        `${basePath}/sources/resolve`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ sourceId, rawText }),
+        }
+      );
     },
 
     async submitJob(payload: CreateJobRequest): Promise<Job> {

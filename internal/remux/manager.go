@@ -1,6 +1,7 @@
 package remux
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,6 +13,8 @@ import (
 
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
 )
+
+var maxTaskLogBytes = 2 << 20
 
 var ErrTaskAlreadyRunning = errors.New("task already running")
 var ErrTaskNotFound = errors.New("task not found")
@@ -49,7 +52,9 @@ type CurrentSnapshot struct {
 
 type taskState struct {
 	task          Task
-	log           string
+	log           bytes.Buffer
+	logBaseOffset int
+	logTotalBytes int
 	cancel        context.CancelFunc
 	stopRequested bool
 }
@@ -145,9 +150,9 @@ func (m *Manager) Start(req StartRequest) (Task, error) {
 	taskCtx, taskCancel := context.WithCancel(m.ctx)
 	state := &taskState{
 		task:   task,
-		log:    logLine("remux started"),
 		cancel: taskCancel,
 	}
+	appendTaskLogLocked(state, logLine("remux started"))
 	m.current = state
 	m.latest = state
 	m.wg.Add(1)
@@ -208,10 +213,10 @@ func (m *Manager) CurrentLog() (string, error) {
 	defer m.mu.RUnlock()
 
 	if m.current != nil {
-		return m.current.log, nil
+		return m.current.log.String(), nil
 	}
 	if m.latest != nil {
-		return m.latest.log, nil
+		return m.latest.log.String(), nil
 	}
 	return "", ErrTaskNotFound
 }
@@ -238,25 +243,29 @@ func (m *Manager) CurrentSnapshot(logJobID string, logOffset int) (CurrentSnapsh
 	}
 
 	taskCopy := state.task
-	fullLog := state.log
-	totalLen := len(fullLog)
-	offset := logOffset
-	reset := false
+	buf := state.log.Bytes()
+	baseOffset := state.logBaseOffset
+	totalBytes := state.logTotalBytes
 
-	if offset <= 0 || (logJobID != "" && logJobID != taskCopy.ID) || offset > totalLen {
-		offset = 0
-		reset = true
-	} else {
-		for offset > 0 && offset < totalLen && !utf8.RuneStart(fullLog[offset]) {
-			offset--
-		}
+	if logOffset <= 0 || (logJobID != "" && logJobID != taskCopy.ID) || logOffset < baseOffset || logOffset > totalBytes {
+		return CurrentSnapshot{
+			Job:           &taskCopy,
+			LogChunk:      string(buf),
+			NextLogOffset: totalBytes,
+			LogReset:      true,
+		}, nil
+	}
+
+	startIdx := logOffset - baseOffset
+	for startIdx > 0 && startIdx < len(buf) && !utf8.RuneStart(buf[startIdx]) {
+		startIdx--
 	}
 
 	return CurrentSnapshot{
 		Job:           &taskCopy,
-		LogChunk:      fullLog[offset:],
-		NextLogOffset: totalLen,
-		LogReset:      reset,
+		LogChunk:      string(buf[startIdx:]),
+		NextLogOffset: totalBytes,
+		LogReset:      false,
 	}, nil
 }
 
@@ -299,13 +308,13 @@ func (m *Manager) finishExecution(state *taskState, req StartRequest, ctx contex
 	case canceled:
 		message = "remux canceled"
 		status = "failed"
-		state.log += logLine(message)
+		appendTaskLogLocked(state, logLine(message))
 	case err != nil:
-		state.log += logLine(message)
+		appendTaskLogLocked(state, logLine(message))
 	default:
 		status = "succeeded"
 		state.task.ProgressPercent = 100
-		state.log += logLine("completed")
+		appendTaskLogLocked(state, logLine("completed"))
 	}
 	state.task.Status = status
 	state.task.Message = strings.TrimSpace(message)
@@ -350,11 +359,40 @@ func (m *Manager) appendLog(state *taskState, content string) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if state.log == "" {
-		state.log = content
+	appendTaskLogLocked(state, content)
+}
+
+func appendTaskLogLocked(state *taskState, content string) {
+	if state == nil || content == "" {
 		return
 	}
-	state.log += content
+	state.log.WriteString(content)
+	state.logTotalBytes += len(content)
+	trimTaskLogLocked(state)
+}
+
+func trimTaskLogLocked(state *taskState) {
+	limit := maxTaskLogBytes
+	if limit <= 0 || state.log.Len() <= limit {
+		return
+	}
+	data := state.log.Bytes()
+	excess := len(data) - limit
+	cut := excess
+	if nl := bytes.IndexByte(data[cut:], '\n'); nl >= 0 && cut+nl+1 < len(data) {
+		cut += nl + 1
+	} else {
+		for cut < len(data) && !utf8.RuneStart(data[cut]) {
+			cut++
+		}
+	}
+	if cut > len(data) {
+		cut = len(data)
+	}
+	remaining := append([]byte(nil), data[cut:]...)
+	state.log.Reset()
+	state.log.Write(remaining)
+	state.logBaseOffset += cut
 }
 
 func (m *Manager) updateCommandPreview(preview string) {

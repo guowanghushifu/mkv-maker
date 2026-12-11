@@ -10,6 +10,27 @@ import (
 const commandDateOverrideWindow = 10 * time.Second
 const systemDateLayout = "2006-01-02 15:04:05"
 
+type dateOverrideCoordinator struct {
+	mu          sync.Mutex
+	activeCount int
+	rolledBack  bool
+	realBase    time.Time
+	gen         uint64
+}
+
+var globalDateOverrideCoord = &dateOverrideCoordinator{}
+
+// RealNow returns the true wall-clock time using Go's monotonic clock baseline
+// while a host date override rollback is active, or time.Now() otherwise.
+func RealNow() time.Time {
+	globalDateOverrideCoord.mu.Lock()
+	defer globalDateOverrideCoord.mu.Unlock()
+	if globalDateOverrideCoord.rolledBack {
+		return globalDateOverrideCoord.realBase.Add(time.Since(globalDateOverrideCoord.realBase))
+	}
+	return time.Now()
+}
+
 type CommandDateOverride struct {
 	expireDate     *time.Time
 	now            func() time.Time
@@ -17,6 +38,7 @@ type CommandDateOverride struct {
 	after          func(time.Duration) <-chan time.Time
 	setSystemDate  func(context.Context, time.Time) error
 	restoreTimeout time.Duration
+	coord          *dateOverrideCoordinator
 }
 
 func NewCommandDateOverride(expireDate *time.Time) CommandDateOverride {
@@ -27,10 +49,19 @@ func NewCommandDateOverride(expireDate *time.Time) CommandDateOverride {
 		after:          time.After,
 		setSystemDate:  setSystemDate,
 		restoreTimeout: 5 * time.Second,
+		coord:          globalDateOverrideCoord,
 	}
 }
 
+func (o CommandDateOverride) ensureIsolatedCoord() CommandDateOverride {
+	if o.coord == nil || o.coord == globalDateOverrideCoord {
+		o.coord = &dateOverrideCoordinator{}
+	}
+	return o
+}
+
 func (o CommandDateOverride) WithNow(now func() time.Time) CommandDateOverride {
+	o = o.ensureIsolatedCoord()
 	o.now = now
 	return o
 }
@@ -46,6 +77,7 @@ func (o CommandDateOverride) WithAfter(after func(time.Duration) <-chan time.Tim
 }
 
 func (o CommandDateOverride) WithSetSystemDate(setter func(context.Context, time.Time) error) CommandDateOverride {
+	o = o.ensureIsolatedCoord()
 	o.setSystemDate = setter
 	return o
 }
@@ -73,25 +105,18 @@ func (o CommandDateOverride) begin(ctx context.Context) func() {
 		return nil
 	}
 
+	coord := o.coord
+	if coord == nil {
+		coord = globalDateOverrideCoord
+	}
 	nowFn := o.now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	current := nowFn()
-	if !isDateAfter(current, *o.expireDate) {
-		return nil
-	}
-
 	setDate := o.setSystemDate
 	if setDate == nil {
 		setDate = setSystemDate
 	}
-
-	rollbackTarget := combineDateAndClock(o.expireDate.AddDate(0, -1, 0), current)
-	if err := setDate(ctx, rollbackTarget); err != nil {
-		return nil
-	}
-
 	sinceFn := o.since
 	if sinceFn == nil {
 		sinceFn = time.Since
@@ -101,26 +126,65 @@ func (o CommandDateOverride) begin(ctx context.Context) func() {
 		afterFn = time.After
 	}
 
+	coord.mu.Lock()
+	if !coord.rolledBack {
+		current := nowFn()
+		if !isDateAfter(current, *o.expireDate) {
+			coord.mu.Unlock()
+			return nil
+		}
+		rollbackTarget := combineDateAndClock(o.expireDate.AddDate(0, -1, 0), current)
+		if err := setDate(ctx, rollbackTarget); err != nil {
+			coord.mu.Unlock()
+			return nil
+		}
+		coord.rolledBack = true
+		coord.realBase = current
+	}
+	coord.activeCount++
+	coord.gen++
+	myGen := coord.gen
+	coord.mu.Unlock()
+
+	restoreLocked := func() {
+		if !coord.rolledBack {
+			return
+		}
+		realNow := coord.realBase.Add(sinceFn(coord.realBase))
+		restoreCtx := context.Background()
+		if o.restoreTimeout > 0 {
+			var cancel context.CancelFunc
+			restoreCtx, cancel = context.WithTimeout(context.Background(), o.restoreTimeout)
+			defer cancel()
+		}
+		_ = setDate(restoreCtx, combineDateAndClock(realNow, realNow))
+		coord.rolledBack = false
+	}
+
 	done := make(chan struct{})
 	var once sync.Once
 	restore := func() {
 		once.Do(func() {
 			close(done)
-			realNow := current.Add(sinceFn(current))
-			restoreCtx := context.Background()
-			if o.restoreTimeout > 0 {
-				var cancel context.CancelFunc
-				restoreCtx, cancel = context.WithTimeout(context.Background(), o.restoreTimeout)
-				defer cancel()
+			coord.mu.Lock()
+			if coord.activeCount > 0 {
+				coord.activeCount--
 			}
-			_ = setDate(restoreCtx, combineDateAndClock(realNow, realNow))
+			if coord.activeCount == 0 {
+				restoreLocked()
+			}
+			coord.mu.Unlock()
 		})
 	}
 
 	go func() {
 		select {
 		case <-afterFn(commandDateOverrideWindow):
-			restore()
+			coord.mu.Lock()
+			if coord.gen == myGen {
+				restoreLocked()
+			}
+			coord.mu.Unlock()
 		case <-done:
 		}
 	}()

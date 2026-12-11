@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { UnauthorizedError, createApiClient } from './api/client';
-import type { CurrentJobSnapshot, Draft, Job, ParsedBDInfo, SourceEntry } from './api/types';
+import { ApiError, UnauthorizedError, createApiClient } from './api/client';
+import type { CurrentJobSnapshot, Draft, Job, ParsedBDInfo, ResolveWarning, SourceEntry } from './api/types';
 import type { WorkflowStep } from './components/Layout';
-import { buildFilenamePreview } from './features/draft/filename';
+import { buildFilenamePreview, validateOutputFilename } from './features/draft/filename';
 import {
   getMessages,
   loadStoredLocale,
@@ -49,6 +49,7 @@ export function useRemuxWorkflow() {
   const [scanning, setScanning] = useState(false);
   const [bdinfoText, setBdinfoText] = useState(() => initialWorkflow?.bdinfoText ?? '');
   const [parsedBDInfo, setParsedBDInfo] = useState<ParsedBDInfo | null>(() => initialWorkflow?.parsedBDInfo ?? null);
+  const [resolveWarnings, setResolveWarnings] = useState<ResolveWarning[]>(() => initialWorkflow?.resolveWarnings ?? []);
   const [bdinfoError, setBdinfoError] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -59,6 +60,7 @@ export function useRemuxWorkflow() {
   const [submittingJob, setSubmittingJob] = useState(false);
   const [stoppingJob, setStoppingJob] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [overwriteConflictPath, setOverwriteConflictPath] = useState<string | null>(null);
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [currentJobLog, setCurrentJobLog] = useState('');
   const [currentWorkflowJobId, setCurrentWorkflowJobId] = useState<string | null>(
@@ -92,6 +94,7 @@ export function useRemuxWorkflow() {
     selectedSourceId,
     bdinfoText,
     parsedBDInfo,
+    resolveWarnings,
     draft,
     filenamePreview,
     outputFilename: effectiveOutputFilename,
@@ -104,6 +107,7 @@ export function useRemuxWorkflow() {
     selectedSourceId,
     bdinfoText,
     parsedBDInfo,
+    resolveWarnings,
     draft,
     filenamePreview,
     outputFilename: effectiveOutputFilename,
@@ -167,6 +171,7 @@ export function useRemuxWorkflow() {
     selectedSourceId,
     bdinfoText,
     parsedBDInfo,
+    resolveWarnings,
     draft,
     filenamePreview,
     effectiveOutputFilename,
@@ -189,6 +194,7 @@ export function useRemuxWorkflow() {
     setCurrentJob(null);
     setCurrentJobLog('');
     setSubmitError(null);
+    setOverwriteConflictPath(null);
   };
 
   const resetWorkflowState = () => {
@@ -196,10 +202,12 @@ export function useRemuxWorkflow() {
     setSelectedSourceId(null);
     setBdinfoText('');
     setParsedBDInfo(null);
+    setResolveWarnings([]);
     setBdinfoError(null);
     setDraft(null);
     setOutputFilename('');
     setFilenameEdited(false);
+    setOverwriteConflictPath(null);
     setSubmittingJob(false);
     setStoppingJob(false);
     setScanError(null);
@@ -416,11 +424,13 @@ export function useRemuxWorkflow() {
     clearInactiveCurrentJobSnapshot();
     setSelectedSourceId(sourceId);
     setParsedBDInfo(null);
+    setResolveWarnings([]);
     setBdinfoText('');
     setBdinfoError(null);
     setDraft(null);
     setOutputFilename('');
     setFilenameEdited(false);
+    setOverwriteConflictPath(null);
   };
 
   const handleParseBDInfo = async () => {
@@ -435,9 +445,11 @@ export function useRemuxWorkflow() {
       const nextDraft = normalizeDraft(resolved.draft, sessionOutputDir);
       const parsed = resolved.bdinfo;
       setParsedBDInfo(parsed);
+      setResolveWarnings(resolved.warnings ?? []);
       setDraft(nextDraft);
       setOutputFilename('');
       setFilenameEdited(false);
+      setOverwriteConflictPath(null);
       setStep('editor');
     } catch (error) {
       if (error instanceof UnauthorizedError) {
@@ -450,13 +462,15 @@ export function useRemuxWorkflow() {
     }
   };
 
-  const handleSubmitJob = async () => {
+  const handleSubmitJob = async (options?: { overwrite?: boolean }) => {
     if (!selectedSource || !parsedBDInfo || !draft) {
       return;
     }
 
     const finalFilename = effectiveOutputFilename.trim();
-    if (!finalFilename) {
+    const filenameErr = validateOutputFilename(finalFilename);
+    if (filenameErr) {
+      setSubmitError(text.editor.filenameErrors[filenameErr]);
       return;
     }
     if (currentJob?.status === 'running') {
@@ -467,6 +481,7 @@ export function useRemuxWorkflow() {
     invalidateCurrentJobSnapshots();
     setSubmittingJob(true);
     setSubmitError(null);
+    setOverwriteConflictPath(null);
     setCurrentJob(null);
     setCurrentJobLog('');
     resetLogRefs();
@@ -476,6 +491,7 @@ export function useRemuxWorkflow() {
         sourceId: selectedSource.id,
         playlistName: draft.playlistName || parsedBDInfo.playlistName,
         outputFilename: finalFilename,
+        overwrite: options?.overwrite ? true : undefined,
         title: fallbackTitle,
         video: draft.video,
         audio: draft.audio,
@@ -500,6 +516,11 @@ export function useRemuxWorkflow() {
     } catch (error) {
       if (error instanceof UnauthorizedError) {
         handleUnauthorized();
+        return;
+      }
+      if (error instanceof ApiError && error.status === 409 && error.code === 'output_file_exists') {
+        setOverwriteConflictPath(error.path || outputPath);
+        setSubmitError(null);
         return;
       }
       setSubmitError(error instanceof Error ? error.message : text.app.submitFailed);
@@ -555,30 +576,42 @@ export function useRemuxWorkflow() {
     scanning,
     bdinfoText,
     parsedBDInfo,
+    resolveWarnings,
     bdinfoError,
     scanError,
     loginError,
     parsingBDInfo,
     draft,
     filenamePreview,
+    filenameEdited,
     outputFilename: effectiveOutputFilename,
     submittingJob,
     stoppingJob,
     submitError,
+    overwriteConflictPath,
     currentJob,
     currentJobLog,
     outputPath,
     layoutContext,
     toggleLocale: () => setLocale((current) => (current === 'zh' ? 'en' : 'zh')),
     goToStep: (nextStep: WorkflowStep) => setStep(nextStep),
+    openActiveJob: () => setStep('review'),
     setBdinfoText,
     updateOutputFilename: (value: string) => {
       setFilenameEdited(true);
       setOutputFilename(value);
+      setOverwriteConflictPath(null);
+    },
+    resetOutputFilename: () => {
+      setFilenameEdited(false);
+      setOutputFilename('');
+      setOverwriteConflictPath(null);
     },
     updateDraft: (nextDraft: Draft) => {
       setDraft(normalizeDraft(nextDraft, sessionOutputDir));
+      setOverwriteConflictPath(null);
     },
+    clearOverwriteConflict: () => setOverwriteConflictPath(null),
     handleLogin,
     handleScan,
     handleSourceSelect,

@@ -91,6 +91,33 @@ func TestNeedsChineseBCP47Patch(t *testing.T) {
 	}
 }
 
+func TestResolveChineseBCP47Tag(t *testing.T) {
+	cases := []struct {
+		in   string
+		tag  string
+		want bool
+	}{
+		{"chi", "zh-Hans", true},
+		{"ZHO", "zh-Hans", true},
+		{"zh", "zh-Hans", true},
+		{"zh-CN", "zh-Hans", true},
+		{"zh-SG", "zh-Hans", true},
+		{"zh-Hans", "zh-Hans", true},
+		{"zh-Hant", "zh-Hant", true},
+		{"ZH-TW", "zh-TW", true},
+		{"zh-hk", "zh-HK", true},
+		{"zh-mo", "zh-MO", true},
+		{"zh-Hant-TW", "zh-Hant-TW", true},
+		{"eng", "", false},
+	}
+	for _, tc := range cases {
+		tag, ok := ResolveChineseBCP47Tag(tc.in)
+		if ok != tc.want || tag != tc.tag {
+			t.Fatalf("ResolveChineseBCP47Tag(%q) = (%q, %v), want (%q, %v)", tc.in, tag, ok, tc.tag, tc.want)
+		}
+	}
+}
+
 func TestBuildMKVPropEditArgs(t *testing.T) {
 	strPtr := func(s string) *string { return &s }
 	boolPtr := func(b bool) *bool { return &b }
@@ -158,6 +185,19 @@ func TestBuildMKVPropEditArgs(t *testing.T) {
 			},
 			want: []string{
 				"/remux/movie.mkv",
+				"--edit", "track:v1", "--set", "name=Main Video HEVC",
+			},
+		},
+		{
+			name:    "segment title and video name fallback",
+			mkvPath: "/remux/movie.mkv",
+			spec: PropEditSpec{
+				SegmentTitle: strPtr("Nightcrawler 2014"),
+				VideoName:    strPtr("Main Video HEVC"),
+			},
+			want: []string{
+				"/remux/movie.mkv",
+				"--edit", "info", "--set", "title=Nightcrawler 2014",
 				"--edit", "track:v1", "--set", "name=Main Video HEVC",
 			},
 		},

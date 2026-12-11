@@ -97,8 +97,11 @@ func TestParseExtractsPlaylistAndFrontendFieldsFromTables(t *testing.T) {
 	if !reflect.DeepEqual(parsed.SubtitleLanguages, expectedSubtitleLanguages) {
 		t.Fatalf("expected subtitle languages %+v, got %+v", expectedSubtitleLanguages, parsed.SubtitleLanguages)
 	}
-	if !reflect.DeepEqual(parsed.StreamFiles, []string{"00005.M2TS"}) {
-		t.Fatalf("expected parsed stream files, got %+v", parsed.StreamFiles)
+	if !reflect.DeepEqual(parsed.AudioCodecs, []string{"TrueHD", "DD", "DTS-HD.MA"}) {
+		t.Fatalf("expected audio codecs [TrueHD DD DTS-HD.MA], got %+v", parsed.AudioCodecs)
+	}
+	if !reflect.DeepEqual(parsed.AudioChannels, []string{"7.1", "5.1", "5.1"}) {
+		t.Fatalf("expected audio channels [7.1 5.1 5.1], got %+v", parsed.AudioChannels)
 	}
 }
 
@@ -185,17 +188,11 @@ Presentation Graphics           Japanese        30.071 kbps                    �
 	if !reflect.DeepEqual(parsed.AudioLanguages, []string{"English", "Japanese"}) {
 		t.Fatalf("expected visible audio languages only, got %+v", parsed.AudioLanguages)
 	}
-	if !reflect.DeepEqual(parsed.AudioSourceIndexes, []int{0, 2}) {
-		t.Fatalf("expected visible audio source indexes [0 2], got %+v", parsed.AudioSourceIndexes)
-	}
 	if !reflect.DeepEqual(parsed.SubtitleLabels, []string{"English", "日文注释"}) {
 		t.Fatalf("expected hidden subtitle row to be skipped, got %+v", parsed.SubtitleLabels)
 	}
 	if !reflect.DeepEqual(parsed.SubtitleLanguages, []string{"English", "Japanese"}) {
 		t.Fatalf("expected visible subtitle languages only, got %+v", parsed.SubtitleLanguages)
-	}
-	if !reflect.DeepEqual(parsed.SubtitleSourceIndexes, []int{0, 2}) {
-		t.Fatalf("expected visible subtitle source indexes [0 2], got %+v", parsed.SubtitleSourceIndexes)
 	}
 	if parsed.Video.HDRType != "DV.HDR" || !parsed.DVMergeEnabled {
 		t.Fatalf("expected hidden DV video row to remain effective, got video=%+v merge=%v", parsed.Video, parsed.DVMergeEnabled)
@@ -332,19 +329,125 @@ SUBTITLE: Chinese / 简体中文`
 	if err != nil {
 		t.Fatalf("Parse returned error: %v", err)
 	}
-	if len(parsed.AudioLabels) != len(parsed.AudioLanguages) || len(parsed.AudioLabels) != len(parsed.AudioSourceIndexes) {
-		t.Fatalf("expected audio slices to have equal lengths, got labels=%+v langs=%+v indexes=%+v",
-			parsed.AudioLabels, parsed.AudioLanguages, parsed.AudioSourceIndexes)
+	if len(parsed.AudioLabels) != len(parsed.AudioLanguages) {
+		t.Fatalf("expected audio slices to have equal lengths, got labels=%+v langs=%+v",
+			parsed.AudioLabels, parsed.AudioLanguages)
 	}
-	if len(parsed.SubtitleLabels) != len(parsed.SubtitleLanguages) || len(parsed.SubtitleLabels) != len(parsed.SubtitleSourceIndexes) {
-		t.Fatalf("expected subtitle slices to have equal lengths, got labels=%+v langs=%+v indexes=%+v",
-			parsed.SubtitleLabels, parsed.SubtitleLanguages, parsed.SubtitleSourceIndexes)
+	if len(parsed.SubtitleLabels) != len(parsed.SubtitleLanguages) {
+		t.Fatalf("expected subtitle slices to have equal lengths, got labels=%+v langs=%+v",
+			parsed.SubtitleLabels, parsed.SubtitleLanguages)
 	}
 	if !reflect.DeepEqual(parsed.AudioLabels, []string{"", "English Dolby Digital Audio"}) {
 		t.Fatalf("expected empty placeholder label before English audio, got %+v", parsed.AudioLabels)
 	}
 	if !reflect.DeepEqual(parsed.SubtitleLabels, []string{"", "简体中文"}) {
 		t.Fatalf("expected empty placeholder label before Chinese subtitle, got %+v", parsed.SubtitleLabels)
+	}
+}
+
+func TestParseMixedCasePrefixesAndFullReportWithQuickSummary(t *testing.T) {
+	raw := `DISC TITLE:    Test Dolby Vision Movie
+PLAYLIST REPORT:
+NAME:          00800.MPLS (angle 1)
+LENGTH:        1:45:00.000 (h:m:s.ms)
+
+VIDEO:
+Codec                   Bitrate             Description
+-----                   -------             -----------
+MPEG-H HEVC Video       40000 kbps          2160p / 23.976 fps / HDR10+ / BT.2020
+
+AUDIO:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+DTS-HD Master Audio             English         4000 kbps       7.1 / 48 kHz / 4000 kbps / 24-bit (DTS Core: 5.1 / 48 kHz / 1509 kbps)  DTS:X MA
+Dolby Digital Audio             Chinese         640 kbps        5.1 / 48 kHz / 640 kbps (AC3 Embedded: 5.1 / 48 kHz / 640 kbps) TVB粤语
+
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         25.000 kbps     Signs & Songs
+Presentation Graphics           Chinese         35.000 kbps     DIY简中  特效
+[code]should be ignored[/code]
+01. 00:05:12.000 Chapter 1
+
+CHAPTERS:
+Number          Time In         Length          Name
+1               0:00:00.000     0:05:00.000     Intro
+
+STREAM DIAGNOSTICS:
+File            PID             Type            Codec
+00001.M2TS      4113 (0x1011)   Video           HEVC
+
+QUICK SUMMARY:
+Disc Title: Test Dolby Vision Movie
+Video: MPEG-H HEVC Video / 40000 kbps / 2160p
+Audio: English / DTS-HD Master Audio / 7.1
+Subtitle: Chinese / Duplicate`
+
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	if parsed.DiscTitle != "Test Dolby Vision Movie" {
+		t.Fatalf("expected DiscTitle, got %q", parsed.DiscTitle)
+	}
+	if parsed.PlaylistName != "00800.MPLS" {
+		t.Fatalf("expected clean 00800.MPLS, got %q", parsed.PlaylistName)
+	}
+	if parsed.Duration != "1:45:00.000 (h:m:s.ms)" {
+		t.Fatalf("expected Duration, got %q", parsed.Duration)
+	}
+	if parsed.Video.HDRType != "HDR10+" || parsed.DVMergeEnabled {
+		t.Fatalf("expected HDR10+ without DV from VIDEO section despite Disc Title text, got video=%+v dv=%v", parsed.Video, parsed.DVMergeEnabled)
+	}
+	if !reflect.DeepEqual(parsed.AudioLabels, []string{"DTS:X MA", "TVB粤语"}) {
+		t.Fatalf("expected preserved custom audio labels, got %+v", parsed.AudioLabels)
+	}
+	if !reflect.DeepEqual(parsed.AudioCodecs, []string{"DTS-HD.MA", "DD"}) {
+		t.Fatalf("expected audio codecs [DTS-HD.MA DD], got %+v", parsed.AudioCodecs)
+	}
+	if !reflect.DeepEqual(parsed.AudioChannels, []string{"7.1", "5.1"}) {
+		t.Fatalf("expected audio channels [7.1 5.1], got %+v", parsed.AudioChannels)
+	}
+	if !reflect.DeepEqual(parsed.SubtitleLabels, []string{"Signs & Songs", "DIY简中 特效"}) {
+		t.Fatalf("expected non-duplicated subtitle labels without garbage lines, got %+v", parsed.SubtitleLabels)
+	}
+}
+
+func TestParsePreservesASCIIPrefixedChineseAndInterlacedHLGVideo(t *testing.T) {
+	raw := `PLAYLIST REPORT:
+Name: 00001.MPLS
+
+VIDEO:
+Codec                   Bitrate             Description
+-----                   -------             -----------
+MPEG-4 AVC Video        25000 kbps          1080i / 29.970 fps / HLG / BT.2020
+
+AUDIO:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Dolby Digital Audio             Chinese         640 kbps        2.0 / 48 kHz / 640 kbps / CCTV6国语
+Dolby Digital Audio             Chinese         640 kbps        2.0 / 48 kHz / 640 kbps / 国语 / 粤语
+Dolby Digital Audio             Chinese         640 kbps        2.0 / 48 kHz / 640 kbps / [特效]简体
+
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Chinese         20.000 kbps     CHS
+Presentation Graphics           Chinese         21.000 kbps     CHT`
+
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	if parsed.Video.Codec != "AVC" || parsed.Video.Resolution != "1080i" || parsed.Video.HDRType != "HLG" {
+		t.Fatalf("unexpected video: %+v", parsed.Video)
+	}
+	if !reflect.DeepEqual(parsed.AudioLabels, []string{"CCTV6国语", "国语 / 粤语", "[特效]简体"}) {
+		t.Fatalf("expected preserved ASCII-prefixed Han labels, got %+v", parsed.AudioLabels)
+	}
+	if !reflect.DeepEqual(parsed.SubtitleLabels, []string{"CHS", "CHT"}) {
+		t.Fatalf("expected subtitle labels [CHS CHT], got %+v", parsed.SubtitleLabels)
 	}
 }
 

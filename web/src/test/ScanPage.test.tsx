@@ -233,4 +233,51 @@ describe('ScanPage', () => {
 
     expect(screen.getByText(/BDMV 目录和 ISO 文件/i)).toBeInTheDocument();
   });
+
+  it('filters sources by search query and toggles sorting outside workspace-toolbar', () => {
+    const olderAlpha = {
+      id: 'alpha',
+      name: 'Alpha Film',
+      path: '/bd_input/Alpha',
+      type: 'bdmv' as const,
+      size: 100,
+      modifiedAt: '2026-01-01T00:00:00Z',
+    };
+    const newerZulu = {
+      id: 'zulu',
+      name: 'Zulu ISO',
+      path: '/bd_input/Zulu.iso',
+      type: 'iso' as const,
+      size: 200,
+      modifiedAt: '2026-03-01T00:00:00Z',
+    };
+
+    const { container } = render(
+      <ScanPage
+        locale="en"
+        loading={false}
+        error={null}
+        sources={[olderAlpha, newerZulu]}
+        selectedSourceId={null}
+        onScan={vi.fn()}
+        onSelectSource={vi.fn()}
+        onNext={vi.fn()}
+      />,
+    );
+
+    const cardTitles = () =>
+      Array.from(container.querySelectorAll('.source-card-title')).map((el) => el.textContent?.trim());
+
+    expect(cardTitles()).toEqual(['Zulu ISO', 'Alpha Film']);
+    expect(Array.from(document.querySelectorAll('.workspace-toolbar button')).map((n) => n.textContent?.trim())).toEqual([
+      'Scan Sources',
+      'Continue to BDInfo',
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: /sort: latest modified/i }));
+    expect(cardTitles()).toEqual(['Alpha Film', 'Zulu ISO']);
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zulu' } });
+    expect(cardTitles()).toEqual(['Zulu ISO']);
+  });
 });

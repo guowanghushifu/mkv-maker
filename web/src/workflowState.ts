@@ -1,4 +1,4 @@
-import type { Draft, ParsedBDInfo, SourceEntry } from './api/types';
+import type { Draft, ParsedBDInfo, ResolveWarning, SourceEntry } from './api/types';
 import type { WorkflowStep } from './components/Layout';
 
 export type PersistedWorkflowState = {
@@ -7,6 +7,7 @@ export type PersistedWorkflowState = {
   selectedSourceId: string | null;
   bdinfoText: string;
   parsedBDInfo: ParsedBDInfo | null;
+  resolveWarnings?: ResolveWarning[];
   draft: Draft | null;
   filenamePreview: string;
   outputFilename: string;

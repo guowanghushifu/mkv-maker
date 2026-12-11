@@ -186,3 +186,87 @@ func TestCommandDateOverrideSkipsDateCheckAndAdjustmentWhenExpireDateIsNil(t *te
 		t.Fatal("did not expect current clock check when expireDate is nil")
 	}
 }
+
+func TestCommandDateOverrideCoordinatesConcurrentCallersSafely(t *testing.T) {
+	expireDate := time.Date(2026, 4, 11, 0, 0, 0, 0, time.UTC)
+	realClock := time.Date(2026, 4, 12, 10, 20, 30, 0, time.UTC)
+	var mu sync.Mutex
+	var calls []time.Time
+	nowCalls := 0
+
+	override := NewCommandDateOverride(&expireDate).
+		WithNow(func() time.Time {
+			mu.Lock()
+			nowCalls++
+			mu.Unlock()
+			// If a second caller reads time while rolled back, simulate host clock showing 2026-03-11.
+			if len(calls) > 0 {
+				return time.Date(2026, 3, 11, 10, 20, 31, 0, time.UTC)
+			}
+			return realClock
+		}).
+		WithSince(func(time.Time) time.Duration { return 3 * time.Second }).
+		WithAfter(func(time.Duration) <-chan time.Time { return make(chan time.Time) }).
+		WithSetSystemDate(func(_ context.Context, target time.Time) error {
+			mu.Lock()
+			calls = append(calls, target)
+			mu.Unlock()
+			return nil
+		})
+
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondEntered := make(chan struct{})
+	releaseSecond := make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		_, _ = RunWithCommandDateOverride(override, context.Background(), func(context.Context) (string, error) {
+			close(firstEntered)
+			<-releaseFirst
+			return "first", nil
+		})
+	}()
+
+	<-firstEntered
+
+	go func() {
+		defer wg.Done()
+		_, _ = RunWithCommandDateOverride(override, context.Background(), func(context.Context) (string, error) {
+			close(secondEntered)
+			<-releaseSecond
+			return "second", nil
+		})
+	}()
+
+	<-secondEntered
+
+	// Finishing first caller must NOT restore the clock while second caller is still running.
+	close(releaseFirst)
+	time.Sleep(15 * time.Millisecond)
+
+	mu.Lock()
+	callsBeforeSecondExit := len(calls)
+	mu.Unlock()
+	if callsBeforeSecondExit != 1 {
+		t.Fatalf("expected only initial rollback while second caller active, got %d calls", callsBeforeSecondExit)
+	}
+
+	close(releaseSecond)
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if nowCalls != 1 {
+		t.Fatalf("expected single baseline clock read while rolled back, got %d", nowCalls)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected exactly 1 rollback and 1 restore across concurrent callers, got %d (%v)", len(calls), calls)
+	}
+	if got := calls[1].Format("2006-01-02 15:04:05"); got != "2026-04-12 10:20:33" {
+		t.Fatalf("expected restore to real clock baseline + elapsed, got %s", got)
+	}
+}

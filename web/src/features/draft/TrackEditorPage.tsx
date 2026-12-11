@@ -1,22 +1,47 @@
 import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import type { Draft, DraftTrack } from '../../api/types';
+import type { Draft, DraftTrack, ResolveWarning } from '../../api/types';
 import { Button } from '../../components/Button';
 import { Switch } from '../../components/Switch';
 import { getMessages, type Locale } from '../../i18n';
+import { validateOutputFilename } from './filename';
 import {
   applyRecommendedTrackSelection,
   moveTrackRow,
+  setAllTracksSelected,
   setExclusiveDefault,
+  toggleTrackForced,
   toggleTrackSelected,
 } from './trackTable';
+
+const commonTrackLanguages = [
+  'eng',
+  'chi',
+  'zh-Hans',
+  'zh-Hant',
+  'zh-HK',
+  'zh-TW',
+  'jpn',
+  'kor',
+  'fre',
+  'ger',
+  'spa',
+  'ita',
+  'rus',
+  'por',
+  'dut',
+  'und',
+];
 
 type TrackEditorPageProps = {
   locale?: Locale;
   draft: Draft;
+  warnings?: ResolveWarning[];
   filenamePreview?: string;
   outputFilename?: string;
+  filenameEdited?: boolean;
   onFilenameChange?: (value: string) => void;
+  onResetFilename?: () => void;
   onChange: (next: Draft) => void;
   onBack?: () => void;
   onNext?: () => void;
@@ -39,9 +64,12 @@ function moveTrackByOffset(tracks: DraftTrack[], trackId: string, offset: -1 | 1
 export function TrackEditorPage({
   locale = 'zh',
   draft,
+  warnings = [],
   filenamePreview,
   outputFilename,
+  filenameEdited = false,
   onFilenameChange,
+  onResetFilename,
   onChange,
   onBack,
   onNext,
@@ -49,6 +77,7 @@ export function TrackEditorPage({
   const text = getMessages(locale);
   const dragRef = useRef<{ group: TrackGroup; trackId: string } | null>(null);
   const [dropTarget, setDropTarget] = useState<{ group: TrackGroup; trackId: string } | null>(null);
+  const filenameError = onFilenameChange ? validateOutputFilename(outputFilename || '') : null;
 
   const updateVideoName = (name: string) => {
     onChange({ ...draft, video: { ...draft.video, name } });
@@ -105,16 +134,19 @@ export function TrackEditorPage({
     updateSubtitles(moveTrackRow(draft.subtitles, sourceId, targetTrackId));
   };
 
-  const handleKeyboardReorder = (group: TrackGroup, trackId: string, key: string) => {
-    if (key !== 'ArrowUp' && key !== 'ArrowDown') {
-      return;
-    }
-    const offset: -1 | 1 = key === 'ArrowUp' ? -1 : 1;
+  const handleReorderByOffset = (group: TrackGroup, trackId: string, offset: -1 | 1) => {
     if (group === 'audio') {
       updateAudio(moveTrackByOffset(draft.audio, trackId, offset));
       return;
     }
     updateSubtitles(moveTrackByOffset(draft.subtitles, trackId, offset));
+  };
+
+  const handleKeyboardReorder = (group: TrackGroup, trackId: string, key: string) => {
+    if (key !== 'ArrowUp' && key !== 'ArrowDown') {
+      return;
+    }
+    handleReorderByOffset(group, trackId, key === 'ArrowUp' ? -1 : 1);
   };
 
   const renderTrackTable = (group: TrackGroup, tracks: DraftTrack[]) => {
@@ -132,6 +164,7 @@ export function TrackEditorPage({
               {isAudioTable ? <col className="col-audio-format" /> : null}
               <col className="col-include" />
               <col className="col-default" />
+              {!isAudioTable ? <col className="col-forced" /> : null}
             </colgroup>
             <thead>
               <tr>
@@ -142,10 +175,11 @@ export function TrackEditorPage({
                 {isAudioTable ? <th scope="col">{text.editor.columns.audioFormat}</th> : null}
                 <th scope="col">{text.editor.columns.include}</th>
                 <th scope="col">{text.editor.columns.default}</th>
+                {!isAudioTable ? <th scope="col">{text.editor.columns.forced}</th> : null}
               </tr>
             </thead>
             <tbody>
-              {tracks.map((track) => (
+              {tracks.map((track, index) => (
                 <tr
                   key={track.id}
                   className={[
@@ -171,17 +205,37 @@ export function TrackEditorPage({
                   onDrop={(event) => handleDrop(event, group, track.id)}
                 >
                   <td className="drag-cell">
-                    <button
-                      type="button"
-                      className="drag-handle"
-                      aria-label={text.editor.dragTrack(track.name)}
-                      draggable
-                      onDragStart={(event) => handleDragStart(event, group, track.id)}
-                      onDragEnd={handleDragEnd}
-                      onKeyDown={(event) => handleKeyboardReorder(group, track.id, event.key)}
-                    >
-                      ↕
-                    </button>
+                    <div className="drag-cell-controls">
+                      <button
+                        type="button"
+                        className="drag-handle"
+                        aria-label={text.editor.dragTrack(track.name)}
+                        draggable
+                        onDragStart={(event) => handleDragStart(event, group, track.id)}
+                        onDragEnd={handleDragEnd}
+                        onKeyDown={(event) => handleKeyboardReorder(group, track.id, event.key)}
+                      >
+                        ↕
+                      </button>
+                      <button
+                        type="button"
+                        className="row-move-button"
+                        aria-label={text.editor.moveUp(track.name)}
+                        disabled={index === 0}
+                        onClick={() => handleReorderByOffset(group, track.id, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="row-move-button"
+                        aria-label={text.editor.moveDown(track.name)}
+                        disabled={index === tracks.length - 1}
+                        onClick={() => handleReorderByOffset(group, track.id, 1)}
+                      >
+                        ↓
+                      </button>
+                    </div>
                   </td>
                   <td className="track-id-cell">{track.id}</td>
                   <td>
@@ -203,6 +257,7 @@ export function TrackEditorPage({
                     <input
                       type="text"
                       className="track-language-input"
+                      list="common-track-languages"
                       aria-label={text.editor.language(track.name)}
                       value={track.language}
                       onChange={(event) => {
@@ -248,6 +303,16 @@ export function TrackEditorPage({
                       }}
                     />
                   </td>
+                  {!isAudioTable ? (
+                    <td className="track-toggle-cell">
+                      <Switch
+                        aria-label={text.editor.forced(track.name)}
+                        checked={Boolean(track.forced)}
+                        disabled={!track.selected}
+                        onChange={() => updateSubtitles(toggleTrackForced(draft.subtitles, track.id))}
+                      />
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
@@ -264,6 +329,23 @@ export function TrackEditorPage({
           <h2>{text.editor.title}</h2>
         </div>
       </div>
+
+      <datalist id="common-track-languages">
+        {commonTrackLanguages.map((code) => (
+          <option key={code} value={code} />
+        ))}
+      </datalist>
+
+      {warnings.length > 0 ? (
+        <section className="editor-warnings-card editor-section-card" role="status">
+          <h3>{text.editor.warningsHeading}</h3>
+          <ul className="editor-warnings-list">
+            {warnings.map((warning, idx) => (
+              <li key={`${warning.code}-${idx}`}>{warning.message}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <div className="editor-overview-grid">
         <div className="editor-overview-pair">
@@ -305,12 +387,22 @@ export function TrackEditorPage({
             {onFilenameChange ? (
               <div className="stack">
                 <label htmlFor="output-filename">{text.editor.outputFilename}</label>
-                <input
-                  id="output-filename"
-                  type="text"
-                  value={outputFilename || ''}
-                  onChange={(event) => onFilenameChange(event.target.value)}
-                />
+                <div className="editor-filename-row">
+                  <input
+                    id="output-filename"
+                    type="text"
+                    value={outputFilename || ''}
+                    onChange={(event) => onFilenameChange(event.target.value)}
+                  />
+                  {filenameEdited && onResetFilename ? (
+                    <Button variant="subtle" onClick={onResetFilename}>
+                      {text.editor.resetFilenameButton}
+                    </Button>
+                  ) : null}
+                </div>
+                {filenameError ? (
+                  <p className="error-text">{text.editor.filenameErrors[filenameError]}</p>
+                ) : null}
               </div>
             ) : null}
           </article>
@@ -321,6 +413,20 @@ export function TrackEditorPage({
         <div className="section-heading">
           <h3>{text.editor.audioHeading}</h3>
           <div className="section-heading-actions">
+            <Button
+              variant="subtle"
+              className="section-heading-button"
+              onClick={() => updateAudio(setAllTracksSelected(draft.audio, true))}
+            >
+              {text.editor.selectAll}
+            </Button>
+            <Button
+              variant="subtle"
+              className="section-heading-button"
+              onClick={() => updateAudio(setAllTracksSelected(draft.audio, false))}
+            >
+              {text.editor.deselectAll}
+            </Button>
             <Button
               variant="subtle"
               className="section-heading-button"
@@ -339,6 +445,20 @@ export function TrackEditorPage({
           <h3>{text.editor.subtitlesHeading}</h3>
           {draft.subtitles.length > 0 ? (
             <div className="section-heading-actions">
+              <Button
+                variant="subtle"
+                className="section-heading-button"
+                onClick={() => updateSubtitles(setAllTracksSelected(draft.subtitles, true))}
+              >
+                {text.editor.selectAll}
+              </Button>
+              <Button
+                variant="subtle"
+                className="section-heading-button"
+                onClick={() => updateSubtitles(setAllTracksSelected(draft.subtitles, false))}
+              >
+                {text.editor.deselectAll}
+              </Button>
               <Button
                 variant="subtle"
                 className="section-heading-button"
@@ -363,7 +483,7 @@ export function TrackEditorPage({
               </Button>
             ) : null}
             {onNext ? (
-              <Button onClick={onNext}>
+              <Button onClick={onNext} disabled={filenameError !== null}>
                 {text.editor.nextButton}
               </Button>
             ) : null}

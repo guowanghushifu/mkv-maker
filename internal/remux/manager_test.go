@@ -978,8 +978,8 @@ func TestManagerCurrentSnapshotBacksUpMidRuneUTF8Offset(t *testing.T) {
 
 	state := &taskState{
 		task: Task{ID: "task-utf8", Status: "running"},
-		log:  "abc中文def",
 	}
+	manager.appendLog(state, "abc中文def")
 	manager.mu.Lock()
 	manager.current = state
 	manager.latest = state
@@ -998,6 +998,51 @@ func TestManagerCurrentSnapshotBacksUpMidRuneUTF8Offset(t *testing.T) {
 	}
 	if snap.LogChunk != "中文def" {
 		t.Fatalf("expected chunk %q, got %q", "中文def", snap.LogChunk)
+	}
+}
+
+func TestManagerCurrentSnapshotCapsRollingLogBufferAndResetsStaleOffset(t *testing.T) {
+	origLimit := maxTaskLogBytes
+	maxTaskLogBytes = 40
+	defer func() {
+		maxTaskLogBytes = origLimit
+	}()
+
+	manager := NewManager()
+	defer manager.Close()
+
+	state := &taskState{
+		task: Task{ID: "task-roll", Status: "running"},
+	}
+	manager.appendLog(state, "01234567890123456789\n")
+	manager.appendLog(state, "abcdefghijklmnopqrst\n")
+	manager.appendLog(state, "uvwxyz0123456789abcd\n")
+
+	manager.mu.Lock()
+	manager.current = state
+	manager.latest = state
+	manager.mu.Unlock()
+
+	// Stale offset 5 was already trimmed -> LogReset must be true and return retained tail.
+	staleSnap, err := manager.CurrentSnapshot("task-roll", 5)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot(stale) error: %v", err)
+	}
+	if !staleSnap.LogReset {
+		t.Fatalf("expected LogReset=true for trimmed offset, got %+v", staleSnap)
+	}
+	if len(staleSnap.LogChunk) > maxTaskLogBytes || !strings.Contains(staleSnap.LogChunk, "uvwxyz") {
+		t.Fatalf("expected bounded tail containing latest line, got %q", staleSnap.LogChunk)
+	}
+
+	// Incremental update after reset must advance smoothly without LogReset.
+	manager.appendLog(state, "tail\n")
+	incSnap, err := manager.CurrentSnapshot("task-roll", staleSnap.NextLogOffset)
+	if err != nil {
+		t.Fatalf("CurrentSnapshot(incremental) error: %v", err)
+	}
+	if incSnap.LogReset || incSnap.LogChunk != "tail\n" {
+		t.Fatalf("expected incremental chunk \"tail\\n\" without reset, got %+v", incSnap)
 	}
 }
 

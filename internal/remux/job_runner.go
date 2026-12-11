@@ -171,6 +171,16 @@ func (r *JobRunner) executeDirect(ctx context.Context, draft Draft, onOutput fun
 	}
 
 	propEditSpec := buildPropEditSpec(applyResult)
+	for _, tr := range applyResult.Tracks {
+		if tr.OrderWeightFallback != nil {
+			emitDiagnostic(
+				"warning: track %d (%s) order weight was not writable in MakeMKV; mkvpropedit selector=%s adjusted to source order",
+				tr.TrackIndex,
+				tr.Type,
+				tr.Selector,
+			)
+		}
+	}
 	if len(BuildMKVPropEditArgs(producedMKV, propEditSpec)) > 0 {
 		emitDiagnostic("mkvpropedit stage start path=%s", producedMKV)
 	}
@@ -277,6 +287,9 @@ func (r *JobRunner) defaultRunMakeMKVDirect(
 
 	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
 		return guiserver.ApplyResult{}, fmt.Errorf("enable makemkv expert mode: %w", err)
+	}
+	if err := client.SetSettingInt(ctx, guiserver.SettingDvdMinimumTitleLength, 0); err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("set makemkv minimum title length: %w", err)
 	}
 
 	if err := client.OpenFile(ctx, openPath, 0); err != nil {
@@ -400,9 +413,14 @@ func buildDirectExportSpec(draft Draft, targetTitle guiserver.Title, targetIdx i
 		})
 	}
 
+	var titleNamePtr *string
+	if titleName := strings.TrimSpace(draft.Title); titleName != "" {
+		titleNamePtr = &titleName
+	}
+
 	var videoNamePtr *string
-	if strings.TrimSpace(draft.Video.Name) != "" {
-		videoName := draft.Video.Name
+	videoName := strings.TrimSpace(draft.Video.Name)
+	if videoName != "" || (len(targetTitle.Tracks) > 0 && strings.TrimSpace(targetTitle.Tracks[0].Name) != "") {
 		videoNamePtr = &videoName
 	}
 
@@ -410,6 +428,7 @@ func buildDirectExportSpec(draft Draft, targetTitle guiserver.Title, targetIdx i
 		Playlist:       strings.TrimSpace(draft.Playlist),
 		TitleIndex:     targetIdx,
 		OutputFileName: filepath.Base(strings.TrimSpace(draft.OutputPath)),
+		TitleName:      titleNamePtr,
 		VideoName:      videoNamePtr,
 		Tracks:         tracks,
 	}, nil
@@ -417,7 +436,8 @@ func buildDirectExportSpec(draft Draft, targetTitle guiserver.Title, targetIdx i
 
 func buildPropEditSpec(applyResult guiserver.ApplyResult) PropEditSpec {
 	spec := PropEditSpec{
-		VideoName: applyResult.VideoNameFallback,
+		SegmentTitle: applyResult.TitleNameFallback,
+		VideoName:    applyResult.VideoNameFallback,
 	}
 	if len(applyResult.Tracks) == 0 {
 		return spec
@@ -427,7 +447,11 @@ func buildPropEditSpec(applyResult guiserver.ApplyResult) PropEditSpec {
 	for _, tr := range applyResult.Tracks {
 		var lang string
 		if tr.NeedsPropEditChinese {
-			lang = "zh-Hans"
+			if tag, ok := ResolveChineseBCP47Tag(tr.OriginalLanguage); ok {
+				lang = tag
+			} else {
+				lang = "zh-Hans"
+			}
 		} else if tr.LangFallback != nil {
 			lang = *tr.LangFallback
 		}
@@ -492,8 +516,8 @@ func (r *JobRunner) buildDirectCommandPreview(draft Draft) string {
 		args = append(args, "--playlist", playlist)
 	}
 	args = append(args, "--output", strings.TrimSpace(draft.OutputPath))
-	if draftHasChineseTracks(draft) {
-		args = append(args, "+ mkvpropedit zh-Hans")
+	if tags := draftChineseBCP47Tags(draft); len(tags) > 0 {
+		args = append(args, "+ mkvpropedit "+strings.Join(tags, ","))
 	}
 	return FormatCommandPreview("makemkvcon guiserver "+guiserver.ABIVersion+"+std", args)
 }
@@ -520,18 +544,25 @@ func previewOpenFilePath(sourcePath string) string {
 	return filepath.Join(cleaned, "BDMV", "index.bdmv")
 }
 
-func draftHasChineseTracks(draft Draft) bool {
+func draftChineseBCP47Tags(draft Draft) []string {
+	var tags []string
+	appendTag := func(language string) {
+		tag, ok := ResolveChineseBCP47Tag(language)
+		if ok && !slices.Contains(tags, tag) {
+			tags = append(tags, tag)
+		}
+	}
 	for _, track := range draft.Audio {
-		if track.Selected && NeedsChineseBCP47Patch(track.Language) {
-			return true
+		if track.Selected {
+			appendTag(track.Language)
 		}
 	}
 	for _, track := range draft.Subtitles {
-		if track.Selected && NeedsChineseBCP47Patch(track.Language) {
-			return true
+		if track.Selected {
+			appendTag(track.Language)
 		}
 	}
-	return false
+	return tags
 }
 
 func (r *JobRunner) finalizeOutput(tempPath, finalPath string) error {

@@ -8,15 +8,16 @@ export function moveTrackRow(tracks: DraftTrack[], sourceId: string, targetId: s
   }
   const next = [...tracks];
   const [moved] = next.splice(fromIndex, 1);
-  const insertIndex = fromIndex < toIndex ? toIndex - 1 : toIndex;
-  next.splice(insertIndex, 0, moved);
+  next.splice(toIndex, 0, moved);
   return next;
 }
 
 export function setExclusiveDefault(tracks: DraftTrack[], trackId: string): DraftTrack[] {
+  const target = tracks.find((track) => track.id === trackId);
+  const nextDefault = !(target?.default ?? false);
   return tracks.map((track) => ({
     ...track,
-    default: track.id === trackId && track.selected,
+    default: nextDefault && track.id === trackId && track.selected,
   }));
 }
 
@@ -30,8 +31,30 @@ export function toggleTrackSelected(tracks: DraftTrack[], trackId: string): Draf
       ...track,
       selected,
       default: selected ? track.default : false,
+      forced: selected ? track.forced : false,
     };
   });
+}
+
+export function toggleTrackForced(tracks: DraftTrack[], trackId: string): DraftTrack[] {
+  return tracks.map((track) => {
+    if (track.id !== trackId || !track.selected) {
+      return track;
+    }
+    return {
+      ...track,
+      forced: !track.forced,
+    };
+  });
+}
+
+export function setAllTracksSelected(tracks: DraftTrack[], selected: boolean): DraftTrack[] {
+  return tracks.map((track) => ({
+    ...track,
+    selected,
+    default: selected ? track.default : false,
+    forced: selected ? track.forced : false,
+  }));
 }
 
 export function isChineseLanguageCode(value: string): boolean {

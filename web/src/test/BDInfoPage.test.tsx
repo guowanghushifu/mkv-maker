@@ -147,6 +147,7 @@ describe('BDInfoPage', () => {
     );
 
     expect(screen.getByRole('button', { name: /parsing/i })).toBeDisabled();
+    expect(screen.getByText(/10–60 seconds/i)).toBeInTheDocument();
 
     rerender(
       <BDInfoPage

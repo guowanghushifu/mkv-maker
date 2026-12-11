@@ -17,6 +17,7 @@ import (
 	"github.com/guowanghushifu/mkv-maker/internal/http/handlers"
 	"github.com/guowanghushifu/mkv-maker/internal/http/middleware"
 	"github.com/guowanghushifu/mkv-maker/internal/media"
+	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
 	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
 
@@ -39,7 +40,7 @@ func New(cfg config.Config) (*App, error) {
 
 	scanner := media.NewScanner()
 
-	cookieAuth := auth.NewCookieAuth(cfg.AppPassword, time.Duration(cfg.SessionMaxAge)*time.Second)
+	cookieAuth := auth.NewCookieAuth(cfg.AppPassword, time.Duration(cfg.SessionMaxAge)*time.Second).WithClock(makemkv.RealNow)
 	authHandler := &handlers.AuthHandler{
 		AppPassword:   cfg.AppPassword,
 		Auth:          cookieAuth,

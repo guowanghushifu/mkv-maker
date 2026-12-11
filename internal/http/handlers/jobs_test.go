@@ -352,11 +352,36 @@ func TestJobsHandlerCreateAllowsExistingOutputFile(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected status %d without overwrite, got %d: %s", http.StatusConflict, w.Code, w.Body.String())
+	}
+	var conflictResp apierror.Response
+	if err := json.NewDecoder(w.Body).Decode(&conflictResp); err != nil {
+		t.Fatalf("decode conflict response failed: %v", err)
+	}
+	if conflictResp.Error.Code != "output_file_exists" || conflictResp.Error.Path != existingOutput {
+		t.Fatalf("unexpected conflict error payload: %+v (want path=%s)", conflictResp, existingOutput)
+	}
+	if manager.startCalled {
+		t.Fatal("expected Start not to be called before overwrite confirmation")
+	}
+
+	overwriteBody := `{
+		"sourceId":"Disc",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Disc.mkv",
+		"overwrite":true,
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
+	}`
+	overwriteReq := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(overwriteBody))
+	overwriteW := httptest.NewRecorder()
+	h.Create(overwriteW, overwriteReq)
+
+	if overwriteW.Code != http.StatusAccepted {
+		t.Fatalf("expected status %d with overwrite=true, got %d: %s", http.StatusAccepted, overwriteW.Code, overwriteW.Body.String())
 	}
 	if !manager.startCalled {
-		t.Fatal("expected Start to be called")
+		t.Fatal("expected Start to be called when overwrite=true")
 	}
 }
 
@@ -612,5 +637,104 @@ func assertHandlerJSONError(t *testing.T, w *httptest.ResponseRecorder, wantStat
 	}
 	if errResp.Error.Code != wantCode {
 		t.Fatalf("expected error code %q, got %+v", wantCode, errResp)
+	}
+}
+
+func TestJobsHandlerCreateRejectsInvalidOutputFilenames(t *testing.T) {
+	inputRoot := t.TempDir()
+	sourcePath := filepath.Join(inputRoot, "Disc", "BDMV")
+	if err := os.MkdirAll(filepath.Join(sourcePath, "PLAYLIST"), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sourcePath, "PLAYLIST", "00800.MPLS"), []byte("playlist"), 0o644); err != nil {
+		t.Fatalf("write file failed: %v", err)
+	}
+
+	outputRoot := t.TempDir()
+	manager := &stubTasksManager{}
+	h := NewJobsHandler(manager, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{{
+		ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV,
+	}}})
+
+	for _, badFilename := range []string{"Movie:Part1.mkv", "Movie*2.mkv", "Movie.mp4", "Movie.", ".mkv"} {
+		body, _ := json.Marshal(map[string]any{
+			"sourceId":       "Disc",
+			"playlistName":   "00800.MPLS",
+			"outputFilename": badFilename,
+			"video":          map[string]string{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(string(body)))
+		w := httptest.NewRecorder()
+		h.Create(w, req)
+		assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_output_filename")
+	}
+
+	if err := validateOutputFilename("Disc "); err == nil {
+		t.Fatal("expected trailing space filename to be rejected")
+	}
+}
+
+func TestJobsHandlerCreateRejectsDuplicateSelectedSourceIndex(t *testing.T) {
+	inputRoot := t.TempDir()
+	sourcePath := filepath.Join(inputRoot, "Disc", "BDMV")
+	if err := os.MkdirAll(filepath.Join(sourcePath, "PLAYLIST"), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sourcePath, "PLAYLIST", "00800.MPLS"), []byte("playlist"), 0o644); err != nil {
+		t.Fatalf("write file failed: %v", err)
+	}
+
+	outputRoot := t.TempDir()
+	manager := &stubTasksManager{
+		startFn: func(req remux.StartRequest) (remux.Task, error) {
+			return remux.Task{ID: "task-1", Status: "running", OutputPath: req.OutputPath}, nil
+		},
+	}
+	h := NewJobsHandler(manager, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{{
+		ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV,
+	}}})
+
+	dupAudioReq := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(`{
+		"sourceId":"Disc",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Disc.mkv",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
+		"audio":[
+			{"id":"A1","sourceIndex":1,"name":"Eng","language":"eng","selected":true,"default":true},
+			{"id":"A2","sourceIndex":1,"name":"Eng2","language":"eng","selected":true,"default":false}
+		]
+	}`))
+	dupAudioW := httptest.NewRecorder()
+	h.Create(dupAudioW, dupAudioReq)
+	assertHandlerJSONError(t, dupAudioW, http.StatusBadRequest, "invalid_track_index")
+
+	dupSubReq := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(`{
+		"sourceId":"Disc",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Disc.mkv",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
+		"subtitles":[
+			{"id":"S1","sourceIndex":0,"name":"Chi","language":"chi","selected":true,"default":true},
+			{"id":"S2","sourceIndex":0,"name":"Chi2","language":"chi","selected":true,"default":false}
+		]
+	}`))
+	dupSubW := httptest.NewRecorder()
+	h.Create(dupSubW, dupSubReq)
+	assertHandlerJSONError(t, dupSubW, http.StatusBadRequest, "invalid_track_index")
+
+	unselectedDupReq := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(`{
+		"sourceId":"Disc",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Disc.mkv",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"},
+		"audio":[
+			{"id":"A1","sourceIndex":1,"name":"Eng","language":"eng","selected":true,"default":true},
+			{"id":"A2","sourceIndex":1,"name":"MutedDup","language":"eng","selected":false,"default":false}
+		]
+	}`))
+	unselectedDupW := httptest.NewRecorder()
+	h.Create(unselectedDupW, unselectedDupReq)
+	if unselectedDupW.Code != http.StatusAccepted {
+		t.Fatalf("expected unselected duplicate sourceIndex to succeed, got %d: %s", unselectedDupW.Code, unselectedDupW.Body.String())
 	}
 }

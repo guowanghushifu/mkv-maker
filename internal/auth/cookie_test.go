@@ -104,3 +104,25 @@ func TestCookieAuthRejectsTokenFromPreviousInstanceWithSamePassword(t *testing.T
 		t.Fatal("expected token from previous instance to be rejected")
 	}
 }
+
+func TestCookieAuthWithClockUsesCustomNow(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	auth := NewCookieAuth("app-password", 30*time.Second).WithClock(func() time.Time { return now })
+
+	token, err := auth.Issue()
+	if err != nil {
+		t.Fatalf("Issue returned error: %v", err)
+	}
+
+	now = now.Add(20 * time.Second)
+	valid, err := auth.Valid(token)
+	if err != nil || !valid {
+		t.Fatalf("expected token to be valid before custom clock expiry, valid=%v err=%v", valid, err)
+	}
+
+	now = now.Add(15 * time.Second)
+	valid, err = auth.Valid(token)
+	if err != nil || valid {
+		t.Fatalf("expected token to expire on custom clock, valid=%v err=%v", valid, err)
+	}
+}

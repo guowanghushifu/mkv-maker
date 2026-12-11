@@ -31,6 +31,7 @@ type createJobRequest struct {
 	SourceID       string          `json:"sourceId"`
 	PlaylistName   string          `json:"playlistName"`
 	OutputFilename string          `json:"outputFilename"`
+	Overwrite      bool            `json:"overwrite,omitempty"`
 	Title          string          `json:"title"`
 	Video          jobVideoRequest `json:"video"`
 	Audio          []jobTrackInput `json:"audio"`
@@ -115,30 +116,51 @@ func (h *JobsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outputPath := filepath.Join(h.OutputDir, outputFilename)
-	if err := validateNewOutputPathWithinRoot(h.OutputDir, outputPath); err != nil {
+	if err := validateNewOutputPathWithinRoot(h.OutputDir, outputPath, req.Overwrite); err != nil {
+		if errors.Is(err, errOutputFileExists) {
+			apierror.WriteWithPath(w, http.StatusConflict, "output_file_exists", "output file already exists", outputPath)
+			return
+		}
 		apierror.Write(w, http.StatusBadRequest, "invalid_output_path", err.Error())
 		return
 	}
 
+	seenAudio := make(map[int]struct{}, len(req.Audio))
 	for _, track := range req.Audio {
-		if track.Selected && track.SourceIndex < 0 {
+		if !track.Selected {
+			continue
+		}
+		if track.SourceIndex < 0 {
 			apierror.Write(w, http.StatusBadRequest, "invalid_track_index", "audio sourceIndex must be non-negative")
 			return
 		}
+		if _, dup := seenAudio[track.SourceIndex]; dup {
+			apierror.Write(w, http.StatusBadRequest, "invalid_track_index", "duplicate selected audio sourceIndex")
+			return
+		}
+		seenAudio[track.SourceIndex] = struct{}{}
 	}
+	seenSubtitles := make(map[int]struct{}, len(req.Subtitles))
 	for _, track := range req.Subtitles {
-		if track.Selected && track.SourceIndex < 0 {
+		if !track.Selected {
+			continue
+		}
+		if track.SourceIndex < 0 {
 			apierror.Write(w, http.StatusBadRequest, "invalid_track_index", "subtitle sourceIndex must be non-negative")
 			return
 		}
+		if _, dup := seenSubtitles[track.SourceIndex]; dup {
+			apierror.Write(w, http.StatusBadRequest, "invalid_track_index", "duplicate selected subtitle sourceIndex")
+			return
+		}
+		seenSubtitles[track.SourceIndex] = struct{}{}
 	}
 
-	sources, err := h.Scanner.Scan(h.InputDir)
+	source, ok, err := resolveSourceEntry(h.Scanner, h.InputDir, sourceID)
 	if err != nil {
 		writeScanError(w, h.InputDir, err)
 		return
 	}
-	source, ok := findSourceByID(sources, sourceID)
 	if !ok {
 		apierror.Write(w, http.StatusNotFound, "source_not_found", "source not found")
 		return
@@ -249,8 +271,15 @@ func validateOutputFilename(name string) error {
 	if name == "" || name == "." || name == ".." {
 		return errors.New("invalid output filename")
 	}
-	if strings.ContainsAny(name, "/\\\x00") || filepath.Base(name) != name {
+	if strings.ContainsAny(name, "/\\\x00:*?\"<>|") || filepath.Base(name) != name {
 		return errors.New("invalid output filename")
+	}
+	if strings.HasSuffix(name, " ") || strings.HasSuffix(name, ".") {
+		return errors.New("invalid output filename")
+	}
+	ext := filepath.Ext(name)
+	if !strings.EqualFold(ext, ".mkv") || len(strings.TrimSuffix(name, ext)) == 0 {
+		return errors.New("output filename must end with .mkv")
 	}
 	return nil
 }

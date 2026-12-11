@@ -69,3 +69,26 @@ export function buildFilenamePreview(draft: Draft, fallbackTitle: string): strin
   );
   return `${sanitizeFilename(parts.join('.'))}.mkv`;
 }
+
+export type FilenameValidationError = 'empty' | 'missing_extension' | 'invalid_chars';
+
+const invalidFilenameCharPattern = /[/\\\0:*?"<>|]/;
+
+export function validateOutputFilename(value: string): FilenameValidationError | null {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return 'empty';
+  }
+  if (
+    trimmed === '.' ||
+    trimmed === '..' ||
+    invalidFilenameCharPattern.test(trimmed) ||
+    trimmed.endsWith('.')
+  ) {
+    return 'invalid_chars';
+  }
+  if (!trimmed.toLowerCase().endsWith('.mkv') || trimmed.length <= 4) {
+    return 'missing_extension';
+  }
+  return null;
+}

@@ -7,21 +7,24 @@ import { StatusBadge } from '../../components/StatusBadge';
 
 type ReviewPageProps = {
   locale?: Locale;
-  source: SourceEntry;
-  bdinfo: ParsedBDInfo;
-  draft: Draft;
-  outputFilename: string;
-  outputPath: string;
+  source?: SourceEntry | null;
+  bdinfo?: ParsedBDInfo | null;
+  draft?: Draft | null;
+  outputFilename?: string;
+  outputPath?: string;
   submitting: boolean;
   stoppingJob?: boolean;
   startDisabled: boolean;
   submitError: string | null;
+  overwriteConflictPath?: string | null;
   currentJob: Job | null;
   currentLog: string;
   onBack: () => void;
   onStartNextRemux: () => Promise<void> | void;
   onStopCurrentJob?: () => Promise<void> | void;
   onSubmit: () => Promise<void> | void;
+  onConfirmOverwrite?: () => Promise<void> | void;
+  onCancelOverwrite?: () => void;
 };
 
 function renderTrackSummaryWithLocale(track: DraftTrack, locale: Locale): string {
@@ -42,23 +45,26 @@ export function ReviewPage({
   source,
   bdinfo,
   draft,
-  outputFilename,
-  outputPath,
+  outputFilename = '',
+  outputPath = '',
   submitting,
   stoppingJob = false,
   startDisabled,
   submitError,
+  overwriteConflictPath = null,
   currentJob,
   currentLog,
   onBack,
   onStartNextRemux,
   onStopCurrentJob = () => {},
   onSubmit,
+  onConfirmOverwrite = () => {},
+  onCancelOverwrite = () => {},
 }: ReviewPageProps) {
   const text = getMessages(locale);
   const logRef = useRef<HTMLPreElement | null>(null);
-  const selectedAudio = draft.audio.filter((track) => track.selected);
-  const selectedSubtitles = draft.subtitles.filter((track) => track.selected);
+  const selectedAudio = draft?.audio.filter((track) => track.selected) ?? [];
+  const selectedSubtitles = draft?.subtitles.filter((track) => track.selected) ?? [];
   const progressPercent =
     currentJob?.status === 'succeeded'
       ? 100
@@ -80,29 +86,74 @@ export function ReviewPage({
         </div>
       </div>
 
-      <section className="review-track-panel review-section-card">
-        <div className="section-heading">
-          <h3>{text.review.finalTrackList}</h3>
-        </div>
-        <ol className="ordered-track-list">
-          <li>{text.review.video}: {draft.video.name}</li>
-          {selectedAudio.map((track) => (
-            <li key={`audio-${track.id}`}>{text.review.audio}: {renderTrackSummaryWithLocale(track, locale)}</li>
-          ))}
-          {selectedSubtitles.map((track) => (
-            <li key={`sub-${track.id}`}>{text.review.subtitle}: {renderTrackSummaryWithLocale(track, locale)}</li>
-          ))}
-        </ol>
-      </section>
+      {source && bdinfo && draft ? (
+        <>
+          <section className="review-summary-grid review-section-card" aria-label={text.review.summaryHeading}>
+            <SummaryCard label={text.review.summarySource} value={source.name} />
+            <SummaryCard label={text.review.summaryPlaylist} value={draft.playlistName || bdinfo.playlistName} />
+            <SummaryCard
+              className="review-summary-card-full"
+              label={text.review.summaryOutput}
+              value={outputPath || outputFilename || text.layout.pendingValue}
+            />
+            <SummaryCard
+              label={text.review.summaryVideo}
+              value={`${draft.video.codec} / ${draft.video.resolution}${draft.video.hdrType ? ` / ${draft.video.hdrType}` : ''}`}
+            />
+            <SummaryCard
+              label={text.review.dolbyVisionMergeEnabled}
+              value={draft.dvMergeEnabled ? text.review.yes : text.review.no}
+            />
+          </section>
+
+          <section className="review-track-panel review-section-card">
+            <div className="section-heading">
+              <h3>{text.review.finalTrackList}</h3>
+            </div>
+            <ol className="ordered-track-list">
+              <li>{text.review.video}: {draft.video.name}</li>
+              {selectedAudio.map((track) => (
+                <li key={`audio-${track.id}`}>{text.review.audio}: {renderTrackSummaryWithLocale(track, locale)}</li>
+              ))}
+              {selectedSubtitles.map((track) => (
+                <li key={`sub-${track.id}`}>{text.review.subtitle}: {renderTrackSummaryWithLocale(track, locale)}</li>
+              ))}
+            </ol>
+          </section>
+        </>
+      ) : (
+        <p className="muted-text review-monitor-hint">{text.review.monitorOnlyHint}</p>
+      )}
+
+      {overwriteConflictPath ? (
+        <section className="review-overwrite-banner review-section-card" role="alert">
+          <div>
+            <strong>{text.review.overwriteConflictTitle}</strong>
+            <p>{text.review.overwriteConflictHint(overwriteConflictPath)}</p>
+          </div>
+          <div className="review-overwrite-actions">
+            <Button onClick={() => void onConfirmOverwrite()} disabled={submitting || startDisabled || stoppingJob}>
+              {text.review.confirmOverwriteButton}
+            </Button>
+            <Button variant="subtle" onClick={onCancelOverwrite} disabled={submitting}>
+              {text.review.cancelOverwriteButton}
+            </Button>
+          </div>
+        </section>
+      ) : null}
 
       <div className="review-actions review-section-card">
         <div className="review-actions-primary">
-          <Button variant="subtle" onClick={onBack}>
-            {text.review.backButton}
-          </Button>
-          <Button onClick={() => void onSubmit()} disabled={submitting || startDisabled || stoppingJob}>
-            {submitting ? text.review.startingRemuxButton : text.review.startRemuxButton}
-          </Button>
+          {draft ? (
+            <>
+              <Button variant="subtle" onClick={onBack}>
+                {text.review.backButton}
+              </Button>
+              <Button onClick={() => void onSubmit()} disabled={submitting || startDisabled || stoppingJob}>
+                {submitting ? text.review.startingRemuxButton : text.review.startRemuxButton}
+              </Button>
+            </>
+          ) : null}
           <Button
             onClick={() => void onStopCurrentJob()}
             disabled={submitting || stoppingJob || currentJob?.status !== 'running'}

@@ -11,6 +11,8 @@ type LayoutProps = PropsWithChildren<{
   onToggleLocale: () => void;
   onBackToScan?: () => Promise<void> | void;
   backToScanDisabled?: boolean;
+  showViewActiveJob?: boolean;
+  onViewActiveJob?: () => void;
   context: {
     source: string;
     playlist: string;
@@ -43,6 +45,8 @@ export function Layout({
   onToggleLocale,
   onBackToScan,
   backToScanDisabled = false,
+  showViewActiveJob = false,
+  onViewActiveJob,
   context,
   children,
 }: LayoutProps) {
@@ -91,6 +95,11 @@ export function Layout({
             <p>{meta.subtitle}</p>
           </div>
           <div className="topbar-actions">
+            {showViewActiveJob && onViewActiveJob ? (
+              <Button variant="subtle" onClick={onViewActiveJob}>
+                {text.layout.viewActiveJob}
+              </Button>
+            ) : null}
             {showBackToScan ? (
               <Button variant="subtle" onClick={() => void onBackToScan()} disabled={backToScanDisabled}>
                 {text.layout.backToScan}

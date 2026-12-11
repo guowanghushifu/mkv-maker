@@ -763,6 +763,9 @@ func TestMakeMKVPlaylistInspectorFiltersCoreAudioForcedSubtitlesAndMapsInspectio
 	if inspection.PlaylistName != "00801.MPLS" {
 		t.Fatalf("PlaylistName = %q, want %q", inspection.PlaylistName, "00801.MPLS")
 	}
+	if inspection.AngleCount != 1 {
+		t.Fatalf("AngleCount = %d, want 1", inspection.AngleCount)
+	}
 
 	wantAudio := []resolveTrack{
 		{

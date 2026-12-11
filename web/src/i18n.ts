@@ -15,6 +15,7 @@ type MessageSet = {
     };
     localeToggle: string;
     backToScan: string;
+    viewActiveJob: string;
     shellNavAria: string;
     buildTimeTitle: string;
     buildTimeFallback: string;
@@ -50,6 +51,10 @@ type MessageSet = {
     scanningButton: string;
     nextButton: string;
     empty: string;
+    searchPlaceholder: string;
+    sortByModified: string;
+    sortByName: string;
+    noSearchMatches: string;
     columns: {
       select: string;
       name: string;
@@ -64,16 +69,13 @@ type MessageSet = {
   };
   bdinfo: {
     title: string;
-    selectedSource: string;
     description: string;
     placeholder: string;
     sampleTitle: string;
-    playlist: string;
-    audioLabelsFound: string;
-    subtitleLabelsFound: string;
     backButton: string;
     submitButton: string;
     submittingButton: string;
+    resolvingHint: string;
   };
   editor: {
     title: string;
@@ -83,8 +85,20 @@ type MessageSet = {
     videoSourceAttributes: string;
     liveFilenamePreview: string;
     outputFilename: string;
+    resetFilenameButton: string;
+    filenameErrors: {
+      empty: string;
+      missing_extension: string;
+      invalid_chars: string;
+    };
+    warningsHeading: string;
     audioHeading: string;
     subtitlesHeading: string;
+    recommendButton: string;
+    recommendAudio: string;
+    recommendSubtitles: string;
+    selectAll: string;
+    deselectAll: string;
     noSubtitles: string;
     backButton: string;
     nextButton: string;
@@ -96,16 +110,25 @@ type MessageSet = {
       audioFormat: string;
       include: string;
       default: string;
+      forced: string;
     };
     dragTrack: (name: string) => string;
+    moveUp: (name: string) => string;
+    moveDown: (name: string) => string;
     trackName: (name: string) => string;
     language: (name: string) => string;
     include: (name: string) => string;
     default: (name: string) => string;
+    forced: (name: string) => string;
   };
   review: {
     title: string;
     description: string;
+    summaryHeading: string;
+    summarySource: string;
+    summaryPlaylist: string;
+    summaryOutput: string;
+    summaryVideo: string;
     source: string;
     playlist: string;
     filename: string;
@@ -125,8 +148,12 @@ type MessageSet = {
     stopRemuxButton: string;
     stoppingRemuxButton: string;
     startNextRemuxButton: string;
+    overwriteConflictTitle: string;
+    overwriteConflictHint: (path: string) => string;
+    confirmOverwriteButton: string;
+    cancelOverwriteButton: string;
+    monitorOnlyHint: string;
     currentRemux: string;
-    output: string;
     path: string;
     progress: string;
     commandPreview: string;
@@ -159,6 +186,7 @@ export const messages: Record<Locale, MessageSet> = {
       },
       localeToggle: '中文 / EN',
       backToScan: '返回扫描',
+      viewActiveJob: '查看进行中任务',
       shellNavAria: '工作流分区',
       buildTimeTitle: '构建时间',
       buildTimeFallback: '未注入',
@@ -210,6 +238,10 @@ export const messages: Record<Locale, MessageSet> = {
       scanningButton: '扫描中...',
       nextButton: '下一步',
       empty: '暂无片源，请先扫描 BDMV 目录或 ISO 文件。',
+      searchPlaceholder: '按名称或路径筛选片源...',
+      sortByModified: '排序：最新修改',
+      sortByName: '排序：名称 A-Z',
+      noSearchMatches: '没有匹配的片源。',
       columns: {
         select: '选择',
         name: '名称',
@@ -224,16 +256,13 @@ export const messages: Record<Locale, MessageSet> = {
     },
     bdinfo: {
       title: 'BDInfo信息',
-      selectedSource: '已选片源',
       description: '请粘贴 BDInfo 文本。此步骤必填，无法跳过。',
       placeholder: '请在这里粘贴完整 BDInfo 文本',
       sampleTitle: 'BDInfo 样例',
-      playlist: '播放列表',
-      audioLabelsFound: '检测到音频标签',
-      subtitleLabelsFound: '检测到字幕标签',
       backButton: '返回',
       submitButton: '下一步',
       submittingButton: '解析中...',
+      resolvingHint: '正在通过 MakeMKV 检测播放列表、杜比视界与轨道信息，大型 BDMV/ISO 可能需要 10–60 秒...',
     },
     editor: {
       title: '轨道编辑器',
@@ -243,11 +272,20 @@ export const messages: Record<Locale, MessageSet> = {
       videoSourceAttributes: '视频源属性',
       liveFilenamePreview: '实时文件名预览',
       outputFilename: '输出文件名',
+      resetFilenameButton: '重置为预览',
+      filenameErrors: {
+        empty: '输出文件名不能为空。',
+        missing_extension: '输出文件名必须以 .mkv 结尾且包含文件名。',
+        invalid_chars: '输出文件名不能包含 / \\ : * ? " < > | 或以句点结尾。',
+      },
+      warningsHeading: '解析警告',
       audioHeading: '音频',
       subtitlesHeading: '字幕',
       recommendButton: '猜你喜欢',
       recommendAudio: '猜你喜欢音频',
       recommendSubtitles: '猜你喜欢字幕',
+      selectAll: '全选',
+      deselectAll: '全不选',
       noSubtitles: '此草稿中未发现字幕。',
       backButton: '返回',
       nextButton: '下一步',
@@ -259,16 +297,25 @@ export const messages: Record<Locale, MessageSet> = {
         audioFormat: '音轨格式',
         include: '保留',
         default: '默认',
+        forced: '强制',
       },
       dragTrack: (name: string) => `拖拽 ${name}`,
+      moveUp: (name: string) => `上移 ${name}`,
+      moveDown: (name: string) => `下移 ${name}`,
       trackName: (name: string) => `轨道名称 ${name}`,
       language: (name: string) => `语言 ${name}`,
       include: (name: string) => `保留 ${name}`,
       default: (name: string) => `默认 ${name}`,
+      forced: (name: string) => `强制 ${name}`,
     },
     review: {
       title: '预览',
       description: '确认数据并开始REMUX。',
+      summaryHeading: '任务确认摘要',
+      summarySource: '片源',
+      summaryPlaylist: '播放列表',
+      summaryOutput: '输出路径',
+      summaryVideo: '视频属性',
       source: '片源',
       playlist: '播放列表',
       filename: '文件名',
@@ -288,8 +335,12 @@ export const messages: Record<Locale, MessageSet> = {
       stopRemuxButton: '紧急停止 REMUX',
       stoppingRemuxButton: '正在停止 REMUX...',
       startNextRemuxButton: '开始新的REMUX',
+      overwriteConflictTitle: '输出文件已存在',
+      overwriteConflictHint: (path: string) => `目标文件已存在：${path}。确认后将覆盖该文件并开始 Remux。`,
+      confirmOverwriteButton: '覆盖并开始 Remux',
+      cancelOverwriteButton: '取消',
+      monitorOnlyHint: '当前正在监控后台运行的 Remux 任务（无本地编辑草稿）。',
       currentRemux: '当前任务',
-      output: '输出',
       path: '路径',
       progress: '进度',
       commandPreview: '命令预览',
@@ -320,6 +371,7 @@ export const messages: Record<Locale, MessageSet> = {
       },
       localeToggle: '中文 / EN',
       backToScan: 'Back to Scan',
+      viewActiveJob: 'View Active Job',
       shellNavAria: 'Workflow sections',
       buildTimeTitle: 'Build Time',
       buildTimeFallback: 'Not injected',
@@ -371,6 +423,10 @@ export const messages: Record<Locale, MessageSet> = {
       scanningButton: 'Scanning...',
       nextButton: 'Continue to BDInfo',
       empty: 'No sources yet. Run scan to discover BDMV folders or ISO images.',
+      searchPlaceholder: 'Filter sources by name or path...',
+      sortByModified: 'Sort: Latest Modified',
+      sortByName: 'Sort: Name A-Z',
+      noSearchMatches: 'No sources match the current filter.',
       columns: {
         select: 'Select',
         name: 'Name',
@@ -385,16 +441,13 @@ export const messages: Record<Locale, MessageSet> = {
     },
     bdinfo: {
       title: 'Required BDInfo',
-      selectedSource: 'Selected source',
       description: 'Paste the BDInfo log. This step is required and cannot be skipped.',
       placeholder: 'Paste full BDInfo text here',
       sampleTitle: 'BDInfo Example',
-      playlist: 'Playlist',
-      audioLabelsFound: 'Audio labels found',
-      subtitleLabelsFound: 'Subtitle labels found',
       backButton: 'Back',
       submitButton: 'Parse BDInfo and Continue',
       submittingButton: 'Parsing...',
+      resolvingHint: 'Inspecting playlist, Dolby Vision streams, and tracks via MakeMKV; large BDMV/ISO sources may take 10–60 seconds...',
     },
     editor: {
       title: 'Track Editor',
@@ -404,11 +457,20 @@ export const messages: Record<Locale, MessageSet> = {
       videoSourceAttributes: 'Video source attributes',
       liveFilenamePreview: 'Live filename preview',
       outputFilename: 'Output filename',
+      resetFilenameButton: 'Reset to preview',
+      filenameErrors: {
+        empty: 'Output filename is required.',
+        missing_extension: 'Output filename must end with .mkv and include a file name.',
+        invalid_chars: 'Output filename cannot contain / \\ : * ? " < > | or end with a period.',
+      },
+      warningsHeading: 'Resolve Warnings',
       audioHeading: 'Audio',
       subtitlesHeading: 'Subtitles',
       recommendButton: 'Recommended',
       recommendAudio: 'Recommend audio tracks',
       recommendSubtitles: 'Recommend subtitle tracks',
+      selectAll: 'Select All',
+      deselectAll: 'Deselect All',
       noSubtitles: 'No subtitles found in this draft.',
       backButton: 'Back',
       nextButton: 'Continue to Review',
@@ -420,16 +482,25 @@ export const messages: Record<Locale, MessageSet> = {
         audioFormat: 'Audio Format',
         include: 'Include',
         default: 'Default',
+        forced: 'Forced',
       },
       dragTrack: (name: string) => `Drag ${name}`,
+      moveUp: (name: string) => `Move up ${name}`,
+      moveDown: (name: string) => `Move down ${name}`,
       trackName: (name: string) => `Track name ${name}`,
       language: (name: string) => `Language ${name}`,
       include: (name: string) => `Include ${name}`,
       default: (name: string) => `Default ${name}`,
+      forced: (name: string) => `Forced ${name}`,
     },
     review: {
       title: 'Review',
       description: 'Confirm metadata and start the remux.',
+      summaryHeading: 'Job Confirmation Summary',
+      summarySource: 'Source',
+      summaryPlaylist: 'Playlist',
+      summaryOutput: 'Output Path',
+      summaryVideo: 'Video Attributes',
       source: 'Source',
       playlist: 'Playlist',
       filename: 'Filename',
@@ -449,8 +520,12 @@ export const messages: Record<Locale, MessageSet> = {
       stopRemuxButton: 'Emergency Stop Remux',
       stoppingRemuxButton: 'Stopping Remux...',
       startNextRemuxButton: 'Start Next Remux',
+      overwriteConflictTitle: 'Output File Already Exists',
+      overwriteConflictHint: (path: string) => `Target already exists: ${path}. Confirming will overwrite the existing file and start remuxing.`,
+      confirmOverwriteButton: 'Overwrite & Start Remux',
+      cancelOverwriteButton: 'Cancel',
+      monitorOnlyHint: 'Monitoring active background remux task without a local editable draft.',
       currentRemux: 'Current Remux',
-      output: 'Output',
       path: 'Path',
       progress: 'Progress',
       commandPreview: 'Command Preview',

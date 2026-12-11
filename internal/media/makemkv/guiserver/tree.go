@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -89,6 +90,14 @@ type VisibleTrack struct {
 	Forced      bool   `json:"forced,omitempty"`
 }
 
+// VisibleVideo represents the primary video stream attributes extracted from MakeMKV.
+type VisibleVideo struct {
+	Name        string `json:"name"`
+	Codec       string `json:"codec"`
+	Resolution  string `json:"resolution"`
+	DolbyVision bool   `json:"dolbyVision"`
+}
+
 // TrackExportSpec defines the desired selection and metadata for one audio or subtitle track.
 type TrackExportSpec struct {
 	Handle     uint64
@@ -104,6 +113,7 @@ type ExportSpec struct {
 	Playlist       string
 	TitleIndex     int
 	OutputFileName string
+	TitleName      *string
 	VideoName      *string
 	Tracks         []TrackExportSpec
 }
@@ -134,6 +144,7 @@ type ApplyResult struct {
 	Playlist               string
 	OutputFileNameApplied  bool
 	OutputFileNameFallback string
+	TitleNameFallback      *string
 	VideoNameFallback      *string
 	Tracks                 []TrackApplyResult
 }
@@ -165,12 +176,24 @@ func HydrateCollection(ctx context.Context, client *Client) (TitleCollection, er
 // AttrSourceFileName until a match is found, then hydrates only that matched Title while
 // keeping lightweight handle stubs for all other Titles so ApplyExportSelection can disable them.
 func HydrateCollectionForPlaylist(ctx context.Context, client *Client, playlistName string) (TitleCollection, Title, error) {
+	coll, title, _, err := hydrateCollectionForPlaylist(ctx, client, playlistName, false)
+	return coll, title, err
+}
+
+// HydrateCollectionForPlaylistDetailed locates the first Title matching playlistName,
+// counts all matching Titles across the collection (to surface multi-angle playlists),
+// and hydrates only the matched Title.
+func HydrateCollectionForPlaylistDetailed(ctx context.Context, client *Client, playlistName string) (TitleCollection, Title, int, error) {
+	return hydrateCollectionForPlaylist(ctx, client, playlistName, true)
+}
+
+func hydrateCollectionForPlaylist(ctx context.Context, client *Client, playlistName string, countAllMatches bool) (TitleCollection, Title, int, error) {
 	if client == nil {
-		return TitleCollection{}, Title{}, errors.New("guiserver client is required")
+		return TitleCollection{}, Title{}, 0, errors.New("guiserver client is required")
 	}
 	target := normalizePlaylistName(playlistName)
 	if target == "" {
-		return TitleCollection{}, Title{}, errors.New("playlist name is required")
+		return TitleCollection{}, Title{}, 0, errors.New("playlist name is required")
 	}
 
 	raw := client.RawTitleCollection()
@@ -179,35 +202,39 @@ func HydrateCollectionForPlaylist(ctx context.Context, client *Client, playlistN
 		Titles: make([]Title, len(raw.Titles)),
 	}
 	matchedIdx := -1
+	matchCount := 0
 
 	for i, rawTitle := range raw.Titles {
 		coll.Titles[i] = Title{
 			Index:  rawTitle.Index,
 			Handle: rawTitle.Handle,
 		}
-		if matchedIdx >= 0 {
+		if matchedIdx >= 0 && !countAllMatches {
 			continue
 		}
 		srcInfo, err := client.GetUiItemInfo(ctx, rawTitle.Handle, AttrSourceFileName)
 		if err != nil {
-			return TitleCollection{}, Title{}, fmt.Errorf("get title %d source filename: %w", rawTitle.Index, err)
+			return TitleCollection{}, Title{}, 0, fmt.Errorf("get title %d source filename: %w", rawTitle.Index, err)
 		}
 		coll.Titles[i].SourceFileName = srcInfo.Value
 		if normalizePlaylistName(srcInfo.Value) == target {
-			matchedIdx = i
+			matchCount++
+			if matchedIdx < 0 {
+				matchedIdx = i
+			}
 		}
 	}
 
 	if matchedIdx < 0 {
-		return TitleCollection{}, Title{}, fmt.Errorf("playlist %s not found in title collection", target)
+		return TitleCollection{}, Title{}, 0, fmt.Errorf("playlist %s not found in title collection", target)
 	}
 
 	hydrated, err := hydrateTitle(ctx, client, raw.Titles[matchedIdx])
 	if err != nil {
-		return TitleCollection{}, Title{}, err
+		return TitleCollection{}, Title{}, 0, err
 	}
 	coll.Titles[matchedIdx] = hydrated
-	return coll, hydrated, nil
+	return coll, hydrated, matchCount, nil
 }
 
 func hydrateTitle(ctx context.Context, client *Client, raw RawTitle) (Title, error) {
@@ -477,6 +504,83 @@ func CollectVisibleTracks(title Title) (audio []VisibleTrack, subtitles []Visibl
 	return audio, subtitles
 }
 
+// CollectVisibleVideo extracts normalized video codec, resolution, and Dolby Vision metadata
+// from the primary video track of title.
+func CollectVisibleVideo(title Title) VisibleVideo {
+	var videoTrack Track
+	found := false
+	for _, track := range title.Tracks {
+		if strings.EqualFold(strings.TrimSpace(track.Type), "Video") {
+			videoTrack = track
+			found = true
+			break
+		}
+		if track.Index == 0 && strings.TrimSpace(track.Type) == "" {
+			videoTrack = track
+			found = true
+		}
+	}
+	if !found {
+		return VisibleVideo{}
+	}
+
+	combined := strings.ToLower(strings.Join([]string{
+		videoTrack.CodecID,
+		videoTrack.CodecShort,
+		videoTrack.CodecLong,
+		videoTrack.TreeInfo,
+	}, " "))
+
+	dv := videoTrack.StreamFlags&StreamFlagDolbyVision != 0 ||
+		strings.Contains(combined, "dvhe.") ||
+		strings.Contains(combined, "dvh1.") ||
+		strings.Contains(combined, "dolby vision")
+
+	name := strings.TrimSpace(videoTrack.Name)
+	if name == "" {
+		name = strings.TrimSpace(videoTrack.TreeInfo)
+	}
+
+	return VisibleVideo{
+		Name:        name,
+		Codec:       normalizeMakeMKVVideoCodec(videoTrack),
+		Resolution:  parseMakeMKVVideoResolution(videoTrack.VideoSize),
+		DolbyVision: dv,
+	}
+}
+
+func normalizeMakeMKVVideoCodec(track Track) string {
+	combined := strings.ToUpper(strings.Join([]string{track.CodecID, track.CodecShort, track.CodecLong}, " "))
+	switch {
+	case strings.Contains(combined, "HEVC"), strings.Contains(combined, "MPEGH"), strings.Contains(combined, "H.265"), strings.Contains(combined, "H265"):
+		return "HEVC"
+	case strings.Contains(combined, "AVC"), strings.Contains(combined, "MPEG4"), strings.Contains(combined, "H.264"), strings.Contains(combined, "H264"):
+		return "AVC"
+	case strings.Contains(combined, "VC-1"), strings.Contains(combined, "VC1"), strings.Contains(combined, "WVC1"):
+		return "VC-1"
+	case strings.Contains(combined, "MPEG-2"), strings.Contains(combined, "MPEG2"):
+		return "MPEG-2"
+	default:
+		return ""
+	}
+}
+
+func parseMakeMKVVideoResolution(videoSize string) string {
+	trimmed := strings.TrimSpace(strings.ToLower(videoSize))
+	if trimmed == "" {
+		return ""
+	}
+	_, heightPart, ok := strings.Cut(trimmed, "x")
+	if !ok {
+		return ""
+	}
+	height, err := strconv.Atoi(strings.TrimSpace(heightPart))
+	if err != nil || height <= 0 {
+		return ""
+	}
+	return strconv.Itoa(height) + "p"
+}
+
 func isAudioType(trackType string) bool {
 	return strings.EqualFold(strings.TrimSpace(trackType), "Audio")
 }
@@ -594,7 +698,7 @@ func trackLanguage(track Track) string {
 }
 
 func audioCodecLabel(track Track) string {
-	label := makemkv.NormalizeAudioCodecLabel(track.CodecShort, track.ChannelLayout)
+	label := makemkv.NormalizeAudioCodecLabel(track.CodecShort, track.ChannelLayout, track.CodecLong)
 	if strings.TrimSpace(label) != "" {
 		return label
 	}
@@ -734,7 +838,18 @@ func ApplyExportSelection(ctx context.Context, client *Client, coll TitleCollect
 		Tracks:      make([]TrackApplyResult, len(resolvedTracks)),
 	}
 
-	// Step (2): Write Video AttrName (if specified) and per-track AttrOrderWeight, AttrName, AttrLangCode.
+	// Step (2): Write Title AttrName, Video AttrName (if specified) and per-track AttrOrderWeight, AttrName, AttrLangCode.
+	if spec.TitleName != nil {
+		titleName := *spec.TitleName
+		if targetTitle.NameWritable {
+			if _, err := client.SetUiItemInfo(ctx, targetTitle.Handle, AttrName, titleName); err != nil {
+				return ApplyResult{}, fmt.Errorf("set title name: %w", err)
+			}
+		} else {
+			result.TitleNameFallback = stringPtr(titleName)
+		}
+	}
+
 	if spec.VideoName != nil && len(targetTitle.Tracks) > 0 {
 		videoTrack := targetTitle.Tracks[0]
 		videoName := *spec.VideoName
@@ -747,6 +862,8 @@ func ApplyExportSelection(ctx context.Context, client *Client, coll TitleCollect
 		}
 	}
 
+	audioHasOrderFallback := false
+	subtitleHasOrderFallback := false
 	for i, rt := range resolvedTracks {
 		trResult := TrackApplyResult{
 			Handle:      rt.track.Handle,
@@ -763,6 +880,11 @@ func ApplyExportSelection(ctx context.Context, client *Client, coll TitleCollect
 		} else {
 			w := rt.orderWeight
 			trResult.OrderWeightFallback = &w
+			if isAudioType(rt.track.Type) {
+				audioHasOrderFallback = true
+			} else if isSubtitleType(rt.track.Type) {
+				subtitleHasOrderFallback = true
+			}
 		}
 
 		if rt.spec.Name != nil {
@@ -797,6 +919,13 @@ func ApplyExportSelection(ctx context.Context, client *Client, coll TitleCollect
 		}
 
 		result.Tracks[i] = trResult
+	}
+
+	if audioHasOrderFallback {
+		reassignSelectorsBySourceOrder(result.Tracks, isAudioType, "a")
+	}
+	if subtitleHasOrderFallback {
+		reassignSelectorsBySourceOrder(result.Tracks, isSubtitleType, "s")
 	}
 
 	// Step (3) LAST: Write AttrMkvFlags on all selected audio/subtitle tracks.
@@ -912,6 +1041,21 @@ func resolveSelectedTracks(target Title, specs []TrackExportSpec) ([]resolvedTra
 		})
 	}
 	return resolved, nil
+}
+
+func reassignSelectorsBySourceOrder(tracks []TrackApplyResult, matchType func(string) bool, prefix string) {
+	indices := make([]int, 0, len(tracks))
+	for i, tr := range tracks {
+		if matchType(tr.Type) {
+			indices = append(indices, i)
+		}
+	}
+	slices.SortFunc(indices, func(i, j int) int {
+		return tracks[i].TrackIndex - tracks[j].TrackIndex
+	})
+	for ordinal, idx := range indices {
+		tracks[idx].Selector = fmt.Sprintf("%s%d", prefix, ordinal+1)
+	}
 }
 
 func stringPtr(s string) *string {

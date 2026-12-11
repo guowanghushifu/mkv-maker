@@ -81,6 +81,7 @@ func runJobRunnerGuiserverHelper(args []string) int {
 		profiles = strings.Split(rawProfiles, ",")
 	}
 	scenario := os.Getenv("JOBRUNNER_GUISERVER_SCENARIO")
+	writableTitleName := os.Getenv("JOBRUNNER_GUISERVER_WRITABLE_TITLE_NAME") != "0"
 	writableVideoName := os.Getenv("JOBRUNNER_GUISERVER_WRITABLE_VIDEO_NAME") != "0"
 	writableOutputName := os.Getenv("JOBRUNNER_GUISERVER_WRITABLE_OUTPUT_NAME") != "0"
 
@@ -271,7 +272,7 @@ func runJobRunnerGuiserverHelper(args []string) int {
 		case guiserver.CmdCallGetUiItemInfo:
 			h := guiserver.DecodeHandle(helperArgAt(inArgs, 0), helperArgAt(inArgs, 1))
 			attr := helperArgAt(inArgs, 2)
-			sendJobRunnerHelperAttr(h, attr, writableVideoName, writableOutputName)
+			sendJobRunnerHelperAttr(h, attr, writableTitleName, writableVideoName, writableOutputName)
 
 		case guiserver.CmdCallSetUiItemInfo:
 			h := guiserver.DecodeHandle(helperArgAt(inArgs, 0), helperArgAt(inArgs, 1))
@@ -300,7 +301,11 @@ func runJobRunnerGuiserverHelper(args []string) int {
 	}
 }
 
-func sendJobRunnerHelperAttr(h uint64, attr uint32, writableVideoName, writableOutputName bool) {
+func sendJobRunnerHelperAttr(h uint64, attr uint32, writableTitleName, writableVideoName, writableOutputName bool) {
+	wTitle := uint32(0)
+	if writableTitleName {
+		wTitle = 1
+	}
 	wVideo := uint32(0)
 	if writableVideoName {
 		wVideo = 1
@@ -325,6 +330,8 @@ func sendJobRunnerHelperAttr(h uint64, attr uint32, writableVideoName, writableO
 		switch attr {
 		case guiserver.AttrType:
 			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{6200, 0, 0}, nil)
+		case guiserver.AttrName:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, wTitle}, guiserver.EncodeCStr("Title"))
 		case guiserver.AttrSourceFileName:
 			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{0, 1, 0}, guiserver.EncodeCStr("00801.mpls"))
 		case guiserver.AttrOutputFileName:
@@ -1503,5 +1510,128 @@ func TestNormalizeRunnerErrorPreservesBinaryName(t *testing.T) {
 	}
 	if got := normalizeRunnerError(&exec.Error{Name: "", Err: exec.ErrNotFound}); got != "makemkvcon executable not found in PATH" {
 		t.Fatalf("expected makemkvcon default error message, got %q", got)
+	}
+}
+
+func TestBuildDirectExportSpecAndPropEditPreserveTitleVideoClearAndChineseSubtags(t *testing.T) {
+	title := guiserver.Title{
+		Index:          0,
+		Handle:         0x1001,
+		SourceFileName: "00801.mpls",
+		Tracks: []guiserver.Track{
+			{Index: 0, Handle: 0x2000, Type: "Video", Name: "Original Video Name"},
+			{Index: 1, Handle: 0x2001, Type: "Audio", CodecID: "A_TRUEHD", LangCode: "chi"},
+			{Index: 2, Handle: 0x2002, Type: "Subtitles", LangCode: "chi"},
+		},
+	}
+
+	draft := Draft{
+		Title:      "Nightcrawler 2014",
+		Playlist:   "00801.MPLS",
+		OutputPath: filepath.Join("/remux", "Nightcrawler.mkv"),
+		Video:      VideoTrack{Name: ""}, // explicitly cleared by user
+		Audio: []AudioTrack{
+			{ID: "A1", SourceIndex: 0, Name: "粤语", Language: "zh-HK", Selected: true},
+		},
+		Subtitles: []SubtitleTrack{
+			{ID: "S1", SourceIndex: 0, Name: "繁中", Language: "zh-Hant", Selected: true},
+		},
+	}
+
+	spec, err := buildDirectExportSpec(draft, title, 0)
+	if err != nil {
+		t.Fatalf("buildDirectExportSpec error: %v", err)
+	}
+	if spec.TitleName == nil || *spec.TitleName != "Nightcrawler 2014" {
+		t.Fatalf("expected TitleName Nightcrawler 2014, got %v", spec.TitleName)
+	}
+	if spec.VideoName == nil || *spec.VideoName != "" {
+		t.Fatalf("expected explicit empty VideoName pointer to clear original track name, got %v", spec.VideoName)
+	}
+
+	strPtr := func(s string) *string { return &s }
+	propSpec := buildPropEditSpec(guiserver.ApplyResult{
+		TitleNameFallback: strPtr("Nightcrawler 2014"),
+		VideoNameFallback: strPtr(""),
+		Tracks: []guiserver.TrackApplyResult{
+			{Selector: "a1", OriginalLanguage: "zh-HK", NeedsPropEditChinese: true},
+			{Selector: "s1", OriginalLanguage: "zh-Hant", NeedsPropEditChinese: true},
+		},
+	})
+	if propSpec.SegmentTitle == nil || *propSpec.SegmentTitle != "Nightcrawler 2014" {
+		t.Fatalf("expected SegmentTitle Nightcrawler 2014, got %v", propSpec.SegmentTitle)
+	}
+	if propSpec.Tracks[0].Language != "zh-HK" || propSpec.Tracks[1].Language != "zh-Hant" {
+		t.Fatalf("expected preserved zh-HK and zh-Hant tags, got %+v", propSpec.Tracks)
+	}
+
+	preview := NewJobRunner().buildDirectCommandPreview(draft)
+	if !strings.Contains(preview, "+ mkvpropedit zh-HK,zh-Hant") {
+		t.Fatalf("expected preview to include zh-HK,zh-Hant, got %q", preview)
+	}
+}
+
+func TestJobRunnerExecuteDirectWarnsOnOrderWeightFallbackAndAppliesTitleFallback(t *testing.T) {
+	outputDir := t.TempDir()
+	finalPath := filepath.Join(outputDir, "Movie.mkv")
+	weight := 10
+	titleFallback := "Custom Segment Title"
+
+	var recordedSpec PropEditSpec
+	runner := NewJobRunner()
+	runner.runMakeMKVDirect = func(_ context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		if err := os.WriteFile(filepath.Join(workDir, filepath.Base(draft.OutputPath)), []byte("mkv"), 0o644); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{
+			TitleNameFallback: &titleFallback,
+			Tracks: []guiserver.TrackApplyResult{
+				{
+					TrackIndex:           2,
+					Type:                 "Audio",
+					Selector:             "a2",
+					OrderWeight:          10,
+					OrderWeightFallback:  &weight,
+					OriginalLanguage:     "zh-TW",
+					NeedsPropEditChinese: true,
+				},
+			},
+		}, nil
+	}
+	runner.runPropEdit = func(_ context.Context, _ string, spec PropEditSpec, _ func(string)) error {
+		recordedSpec = spec
+		return nil
+	}
+
+	req := StartRequest{
+		SourceType:   "iso",
+		SourceName:   "Movie",
+		OutputName:   "Movie.mkv",
+		OutputPath:   finalPath,
+		PlaylistName: "00801.MPLS",
+		Draft: &Draft{
+			Title:      titleFallback,
+			SourcePath: "/bd_input/Movie.iso",
+			Playlist:   "00801.MPLS",
+			OutputPath: finalPath,
+			Audio:      []AudioTrack{{ID: "A2", SourceIndex: 1, Name: "国语", Language: "zh-TW", Selected: true}},
+		},
+	}
+
+	var logs bytes.Buffer
+	_, _, err := runner.Execute(context.Background(), req, func(chunk string) {
+		logs.WriteString(chunk)
+	})
+	if err != nil {
+		t.Fatalf("Execute error: %v", err)
+	}
+	if !strings.Contains(logs.String(), "order weight was not writable in MakeMKV; mkvpropedit selector=a2 adjusted to source order") {
+		t.Fatalf("expected OrderWeightFallback warning in logs, got %q", logs.String())
+	}
+	if recordedSpec.SegmentTitle == nil || *recordedSpec.SegmentTitle != titleFallback {
+		t.Fatalf("expected SegmentTitle fallback passed to mkvpropedit, got %+v", recordedSpec)
+	}
+	if len(recordedSpec.Tracks) != 1 || recordedSpec.Tracks[0].Selector != "a2" || recordedSpec.Tracks[0].Language != "zh-TW" {
+		t.Fatalf("expected adjusted selector a2 and zh-TW tag, got %+v", recordedSpec.Tracks)
 	}
 }

@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import type { SourceEntry } from '../../api/types';
 import { Button } from '../../components/Button';
 import { getMessages, type Locale } from '../../i18n';
@@ -47,6 +48,29 @@ export function ScanPage({
   onNext,
 }: ScanPageProps) {
   const text = getMessages(locale);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<'modified' | 'name'>('modified');
+
+  const visibleSources = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    const filtered = query
+      ? sources.filter(
+          (source) =>
+            source.name.toLowerCase().includes(query) ||
+            source.path.toLowerCase().includes(query)
+        )
+      : [...sources];
+
+    filtered.sort((a, b) => {
+      if (sortBy === 'name') {
+        return a.name.localeCompare(b.name);
+      }
+      const timeA = Date.parse(a.modifiedAt);
+      const timeB = Date.parse(b.modifiedAt);
+      return (Number.isFinite(timeB) ? timeB : 0) - (Number.isFinite(timeA) ? timeA : 0);
+    });
+    return filtered;
+  }, [searchQuery, sortBy, sources]);
 
   const typeLabel = (type: SourceEntry['type']) => {
     if (type === 'bdmv') {
@@ -80,41 +104,65 @@ export function ScanPage({
           <p className="muted-text">{text.scan.empty}</p>
         </div>
       ) : (
-        <div className="source-grid source-grid-two-up">
-          {sources.map((source) => {
-            const isSelected = source.id === selectedSourceId;
-            return (
-              <label
-                key={source.id}
-                className={`source-card${isSelected ? ' is-selected' : ''}`}
-              >
-                <input
-                  type="radio"
-                  name="source"
-                  checked={isSelected}
-                  onChange={() => onSelectSource(source.id)}
-                  aria-label={text.scan.selectSource(source.name)}
-                />
-                <div className="source-card-head">
-                  <span className="source-card-badge">{typeLabel(source.type)}</span>
-                  <span className="source-card-size">{formatBytes(source.size)}</span>
-                </div>
-                <div className="source-card-body">
-                  <strong className="source-card-title" title={source.name}>
-                    {source.name}
-                  </strong>
-                  <span className="source-card-path" title={source.path}>
-                    {source.path}
-                  </span>
-                </div>
-                <div className="source-card-footer">
-                  <span className="source-card-meta-label">{text.scan.columns.modified}</span>
-                  <span className="source-card-meta-value">{formatModifiedDate(source.modifiedAt, locale)}</span>
-                </div>
-              </label>
-            );
-          })}
-        </div>
+        <>
+          <div className="scan-controls">
+            <input
+              type="search"
+              className="scan-search-input"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder={text.scan.searchPlaceholder}
+              aria-label={text.scan.searchPlaceholder}
+            />
+            <Button
+              variant="subtle"
+              onClick={() => setSortBy((current) => (current === 'modified' ? 'name' : 'modified'))}
+            >
+              {sortBy === 'modified' ? text.scan.sortByModified : text.scan.sortByName}
+            </Button>
+          </div>
+          {visibleSources.length === 0 ? (
+            <div className="empty-state">
+              <p className="muted-text">{text.scan.noSearchMatches}</p>
+            </div>
+          ) : (
+            <div className="source-grid source-grid-two-up">
+              {visibleSources.map((source) => {
+                const isSelected = source.id === selectedSourceId;
+                return (
+                  <label
+                    key={source.id}
+                    className={`source-card${isSelected ? ' is-selected' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name="source"
+                      checked={isSelected}
+                      onChange={() => onSelectSource(source.id)}
+                      aria-label={text.scan.selectSource(source.name)}
+                    />
+                    <div className="source-card-head">
+                      <span className="source-card-badge">{typeLabel(source.type)}</span>
+                      <span className="source-card-size">{formatBytes(source.size)}</span>
+                    </div>
+                    <div className="source-card-body">
+                      <strong className="source-card-title" title={source.name}>
+                        {source.name}
+                      </strong>
+                      <span className="source-card-path" title={source.path}>
+                        {source.path}
+                      </span>
+                    </div>
+                    <div className="source-card-footer">
+                      <span className="source-card-meta-label">{text.scan.columns.modified}</span>
+                      <span className="source-card-meta-value">{formatModifiedDate(source.modifiedAt, locale)}</span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </section>
   );

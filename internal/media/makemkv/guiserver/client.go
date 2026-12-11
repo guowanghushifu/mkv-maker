@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,8 +114,10 @@ type Client struct {
 	layoutNames     []uint32
 	layoutValues    map[uint32]string
 	drives          map[uint32]DriveInfo
-	rawColl         RawTitleCollection
-	treeUpdated     bool
+	rawColl           RawTitleCollection
+	treeUpdated       bool
+	uiErrors          []string
+	saveSummaryFailed bool
 
 	releaseDate func()
 	closeOnce   sync.Once
@@ -718,7 +722,12 @@ func (c *Client) handleUiMessage(args []uint32, data []byte) ([]uint32, []byte) 
 		c.cfg.OnLog(text)
 	}
 
-	switch flags & UIMsgBoxMask {
+	boxType := flags & UIMsgBoxMask
+	if boxType == UIMsgBoxError || boxType == UIMsgBoxYesNoErr || isFatalMakeMKVMessage(text) {
+		c.recordJobError(text, isFatalSaveSummary(text))
+	}
+
+	switch boxType {
 	case UIMsgBoxOK, UIMsgBoxError, UIMsgBoxWarning:
 		return []uint32{UIMsgYes}, nil
 	case UIMsgBoxYesNo, UIMsgBoxYesNoErr, UIMsgBoxYesNoReg:
@@ -1022,7 +1031,15 @@ func (c *Client) OpenFile(ctx context.Context, path string, flags uint32) error 
 	if argAt(retArgs, 0) == 0 {
 		return fmt.Errorf("apCallOpenFile rejected %q", trimmed)
 	}
-	return c.pumpUntilLeaveJobMode(ctx)
+	if err := c.pumpUntilLeaveJobMode(ctx); err != nil {
+		return err
+	}
+	if len(c.RawTitleCollection().Titles) == 0 {
+		if errs := c.JobErrors(); len(errs) > 0 {
+			return fmt.Errorf("makemkv failed to open %q: %s", trimmed, strings.Join(errs, "; "))
+		}
+	}
+	return nil
 }
 
 // GetUiItemState retrieves the bitmask state for handle via apCallGetUiItemState (24).
@@ -1139,7 +1156,13 @@ func (c *Client) SaveAllSelectedTitlesToMkv(ctx context.Context) error {
 	if argAt(retArgs, 0) == 0 {
 		return errors.New("apCallSaveAllSelectedTitlesToMkv rejected request")
 	}
-	return c.pumpUntilLeaveJobMode(ctx)
+	if err := c.pumpUntilLeaveJobMode(ctx); err != nil {
+		return err
+	}
+	if errs := c.JobErrors(); len(errs) > 0 {
+		return fmt.Errorf("makemkv export reported errors: %s", strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // CancelAllJobs requests cancellation of active backend tasks via apCallCancelAllJobs (5).
@@ -1264,7 +1287,53 @@ func (c *Client) resetJobState() {
 	c.stateMu.Lock()
 	c.inJobMode = false
 	c.leaveJobSeen = false
+	c.uiErrors = nil
+	c.saveSummaryFailed = false
 	c.stateMu.Unlock()
+}
+
+// JobErrors returns MakeMKV UI error messages captured during the most recent job.
+func (c *Client) JobErrors() []string {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return slices.Clone(c.uiErrors)
+}
+
+func (c *Client) recordJobError(text string, saveFailed bool) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if saveFailed {
+		c.saveSummaryFailed = true
+	}
+	if !slices.Contains(c.uiErrors, trimmed) {
+		c.uiErrors = append(c.uiErrors, trimmed)
+	}
+}
+
+var failedSummaryPattern = regexp.MustCompile(`saved,\s*[1-9]\d*\s+failed`)
+
+func isFatalSaveSummary(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	return strings.Contains(lower, "0 titles saved") ||
+		strings.Contains(lower, "failed to save title") ||
+		failedSummaryPattern.MatchString(lower)
+}
+
+func isFatalMakeMKVMessage(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "failed to open disc") ||
+		strings.Contains(lower, "application version is too old") ||
+		strings.Contains(lower, "evaluation period has expired") {
+		return true
+	}
+	return isFatalSaveSummary(lower)
 }
 
 func (c *Client) hasLeftJobMode() bool {

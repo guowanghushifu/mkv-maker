@@ -1,5 +1,6 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import type { Draft, ParsedBDInfo, SourceEntry } from '../api/types';
 import { ReviewPage } from '../features/review/ReviewPage';
 
 describe('ReviewPage', () => {
@@ -11,8 +12,8 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-30T00:00:00Z',
-    } as const;
-    const bdinfo = { playlistName: '00003.MPLS', rawText: 'PLAYLIST REPORT', audioLabels: [], subtitleLabels: [] } as const;
+    } satisfies SourceEntry;
+    const bdinfo: ParsedBDInfo = { playlistName: '00003.MPLS', rawText: 'PLAYLIST REPORT', audioLabels: [], subtitleLabels: [] };
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -20,7 +21,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
     const currentJob = {
       id: 'job-123',
       sourceName: 'Nightcrawler Disc',
@@ -66,13 +67,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-30T00:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00003.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -80,7 +81,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
 
     render(
       <ReviewPage
@@ -118,10 +119,10 @@ describe('ReviewPage', () => {
     expect(screen.getByText(/mkvmerge/i).closest('pre')).toHaveClass('scroll-panel');
     expect(screen.getByText(/\[2026-03-30T00:00:01Z\] Progress: 42%/i)).toHaveClass('scroll-panel');
     expect(screen.getByRole('button', { name: /start next remux/i }).closest('.review-actions-secondary')).not.toBeNull();
-    expect(screen.queryByText(/^Nightcrawler Disc$/i)).toBeNull();
-    expect(screen.queryByText(/^00003\.MPLS$/i)).toBeNull();
-    const currentRemuxPanel = screen.getByText(/current remux/i).closest('.job-console');
+    const currentRemuxPanel = screen.getByText(/current remux/i).closest('.job-console') as HTMLElement | null;
     expect(currentRemuxPanel).not.toBeNull();
+    expect(within(currentRemuxPanel!).queryByText(/^Nightcrawler Disc$/i)).toBeNull();
+    expect(within(currentRemuxPanel!).queryByText(/^00003\.MPLS$/i)).toBeNull();
     expect(screen.queryByText(/^Output$/i)).toBeNull();
     expect(currentRemuxPanel?.querySelector('.review-summary-card.review-summary-card-full')).not.toBeNull();
   });
@@ -134,13 +135,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-29T12:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00800.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -148,7 +149,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
 
     render(
       <ReviewPage
@@ -193,13 +194,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-29T12:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00800.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -207,7 +208,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
 
     render(
       <ReviewPage
@@ -248,13 +249,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-29T12:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00800.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -262,7 +263,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
 
     render(
       <ReviewPage
@@ -303,13 +304,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-29T12:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00800.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -317,7 +318,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
 
     render(
       <ReviewPage
@@ -351,13 +352,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-29T12:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00800.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -365,7 +366,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
     const currentJob = {
       id: 'job-123',
       sourceName: 'Nightcrawler Disc',
@@ -457,13 +458,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-29T12:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00800.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -471,7 +472,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
 
     render(
       <ReviewPage
@@ -504,13 +505,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-29T12:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00800.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -518,7 +519,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [{ id: 'A1', sourceIndex: 0, name: 'English Atmos', language: 'eng', selected: true, default: true }],
       subtitles: [{ id: 'S1', sourceIndex: 0, name: 'English PGS', language: 'eng', selected: true, default: false }],
-    } as const;
+    } satisfies Draft;
 
     render(
       <ReviewPage
@@ -552,13 +553,13 @@ describe('ReviewPage', () => {
       type: 'bdmv',
       size: 1,
       modifiedAt: '2026-03-29T12:00:00Z',
-    } as const;
+    } satisfies SourceEntry;
     const bdinfo = {
       playlistName: '00800.MPLS',
       rawText: 'PLAYLIST REPORT',
       audioLabels: [],
       subtitleLabels: [],
-    } as const;
+    } satisfies ParsedBDInfo;
     const draft = {
       title: 'Nightcrawler',
       outputDir: '/remux',
@@ -566,7 +567,7 @@ describe('ReviewPage', () => {
       video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
       audio: [],
       subtitles: [],
-    } as const;
+    } satisfies Draft;
     const currentJob = {
       id: 'job-123',
       sourceName: 'Nightcrawler Disc',
@@ -627,5 +628,94 @@ describe('ReviewPage', () => {
     );
 
     expect(scrollTopSetter).toHaveBeenCalledWith(240);
+  });
+
+  it('renders pre-remux confirmation summary, overwrite conflict banner, and monitor-only mode', () => {
+    const onConfirmOverwrite = vi.fn();
+    const onCancelOverwrite = vi.fn();
+    const source: SourceEntry = {
+      id: 'disc-1',
+      name: 'Nightcrawler Disc',
+      path: '/bd_input/Nightcrawler/BDMV',
+      type: 'bdmv',
+      size: 1,
+      modifiedAt: '2026-03-29T12:00:00Z',
+    };
+    const bdinfo: ParsedBDInfo = {
+      playlistName: '00800.MPLS',
+      rawText: 'PLAYLIST REPORT',
+      audioLabels: [],
+      subtitleLabels: [],
+    };
+    const draft: Draft = {
+      title: 'Nightcrawler',
+      outputDir: '/remux',
+      dvMergeEnabled: true,
+      video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'DV.HDR' },
+      audio: [],
+      subtitles: [],
+    };
+
+    const { rerender, container } = render(
+      <ReviewPage
+        locale="en"
+        source={source}
+        bdinfo={bdinfo}
+        draft={draft}
+        outputFilename="Nightcrawler - 2160p.mkv"
+        outputPath="/remux/Nightcrawler - 2160p.mkv"
+        submitting={false}
+        startDisabled={false}
+        submitError={null}
+        overwriteConflictPath="/remux/Nightcrawler - 2160p.mkv"
+        currentJob={null}
+        currentLog=""
+        onBack={vi.fn()}
+        onStartNextRemux={vi.fn()}
+        onSubmit={vi.fn()}
+        onConfirmOverwrite={onConfirmOverwrite}
+        onCancelOverwrite={onCancelOverwrite}
+      />
+    );
+
+    expect(container.querySelector('.review-summary-grid.review-section-card')).toHaveTextContent(
+      '/remux/Nightcrawler - 2160p.mkv'
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Output File Already Exists');
+    fireEvent.click(screen.getByRole('button', { name: /overwrite & start remux/i }));
+    expect(onConfirmOverwrite).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+    expect(onCancelOverwrite).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ReviewPage
+        locale="en"
+        source={null}
+        bdinfo={null}
+        draft={null}
+        submitting={false}
+        startDisabled={true}
+        submitError={null}
+        currentJob={{
+          id: 'job-bg',
+          sourceName: 'Background Disc',
+          outputName: 'Background.mkv',
+          outputPath: '/remux/Background.mkv',
+          playlistName: '00001.MPLS',
+          createdAt: '2026-03-29T12:00:00Z',
+          status: 'running',
+          progressPercent: 18,
+        }}
+        currentLog="running"
+        onBack={vi.fn()}
+        onStartNextRemux={vi.fn()}
+        onStopCurrentJob={vi.fn()}
+        onSubmit={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/monitoring active background remux task/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /start remux/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /emergency stop remux/i })).toBeEnabled();
   });
 });

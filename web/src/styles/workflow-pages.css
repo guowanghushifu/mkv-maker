@@ -802,3 +802,100 @@ textarea:focus {
   display: grid;
   gap: 0.4rem;
 }
+
+.scan-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.85rem;
+}
+
+.scan-search-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.bdinfo-loading-hint {
+  margin: 0.5rem 0 0;
+}
+
+.editor-warnings-card {
+  margin-bottom: 0.85rem;
+  border-left: 3px solid #d97706;
+  background: rgba(251, 191, 36, 0.08);
+}
+
+.editor-warnings-card h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+}
+
+.editor-warnings-list {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.editor-filename-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.editor-filename-row input {
+  flex: 1 1 260px;
+}
+
+.drag-cell-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.row-move-button {
+  min-width: 1.5rem;
+  padding: 0.15rem 0.3rem;
+  font-size: 0.78rem;
+  line-height: 1;
+}
+
+.track-editor-table .col-forced {
+  width: 4.5rem;
+}
+
+.review-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin-bottom: 0.85rem;
+}
+
+.review-monitor-hint {
+  margin: 0 0 0.85rem;
+}
+
+.review-overwrite-banner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+  border-left: 3px solid #dc2626;
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.review-overwrite-banner p {
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.review-overwrite-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}

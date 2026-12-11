@@ -591,3 +591,269 @@ func indexString(s, substr string) int {
 	}
 	return -1
 }
+
+func TestCollectVisibleVideoAndAudioCodecLong(t *testing.T) {
+	title := Title{
+		Tracks: []Track{
+			{
+				Index:       0,
+				Handle:      0x10,
+				Type:        "Video",
+				Name:        "Main Feature",
+				CodecID:     "V_MPEGH/ISO/HEVC",
+				CodecShort:  "MpegH",
+				CodecLong:   "MpegH HEVC Main10@L5.1 (dvhe.07.06 BL+FEL+RPU)",
+				VideoSize:   "3840x2160",
+				StreamFlags: StreamFlagDolbyVision,
+			},
+			{
+				Index:         1,
+				Handle:        0x11,
+				Type:          "Audio",
+				Enabled:       true,
+				LangCode:      "eng",
+				CodecShort:    "TrueHD",
+				CodecLong:     "TrueHD Atmos",
+				ChannelLayout: "7.1",
+			},
+			{
+				Index:         2,
+				Handle:        0x12,
+				Type:          "Audio",
+				Enabled:       true,
+				LangCode:      "eng",
+				CodecShort:    "DTS",
+				CodecLong:     "DTS:X Master Audio",
+				ChannelLayout: "7.1",
+			},
+		},
+	}
+
+	video := CollectVisibleVideo(title)
+	if video.Codec != "HEVC" || video.Resolution != "2160p" || !video.DolbyVision || video.Name != "Main Feature" {
+		t.Fatalf("unexpected VisibleVideo: %+v", video)
+	}
+
+	audio, _ := CollectVisibleTracks(title)
+	if len(audio) != 2 {
+		t.Fatalf("expected 2 visible audio tracks, got %+v", audio)
+	}
+	if audio[0].CodecLabel != "TrueHD.Atmos.7.1" {
+		t.Fatalf("expected TrueHD.Atmos.7.1, got %q", audio[0].CodecLabel)
+	}
+	if audio[1].CodecLabel != "DTS-HD.MA.7.1" {
+		t.Fatalf("expected DTS-HD.MA.7.1 for DTS:X, got %q", audio[1].CodecLabel)
+	}
+
+	avcTitle := Title{
+		Tracks: []Track{
+			{Index: 0, Type: "Video", CodecID: "V_MPEG4/ISO/AVC", VideoSize: "1920x1080"},
+		},
+	}
+	avcVideo := CollectVisibleVideo(avcTitle)
+	if avcVideo.Codec != "AVC" || avcVideo.Resolution != "1080p" || avcVideo.DolbyVision {
+		t.Fatalf("unexpected AVC video: %+v", avcVideo)
+	}
+}
+
+func TestApplyExportSelectionTitleNameAndOrderWeightFallbackSelectors(t *testing.T) {
+	prClient, pwServer := io.Pipe()
+	prServer, pwClient := io.Pipe()
+
+	var mu sync.Mutex
+	var titleNameWritten string
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		defer pwServer.Close()
+
+		_, _ = pwServer.Write([]byte("A0001:pipe$"))
+		_, _ = pwServer.Write([]byte{0xaa})
+		var ack [1]byte
+		if _, err := io.ReadFull(prServer, ack[:]); err != nil {
+			return
+		}
+
+		scratch := make([]byte, DefaultScratchSize)
+		for {
+			cmd, args, data, err := RecvCmd(prServer, scratch)
+			if err != nil {
+				return
+			}
+			switch cmd {
+			case CmdCallAppGetString:
+				_ = SendCmd(pwServer, CmdReturn, []uint32{0}, nil)
+			case CmdCallSetUiItemState:
+				_ = SendCmd(pwServer, CmdReturn, []uint32{1}, nil)
+			case CmdCallSetUiItemInfo:
+				if DecodeHandle(args[0], args[1]) == 0x20 && args[2] == AttrName {
+					mu.Lock()
+					titleNameWritten = DecodeCStr(data)
+					mu.Unlock()
+				}
+				_ = SendCmd(pwServer, CmdReturn, []uint32{1}, nil)
+			case CmdCallSignalExit:
+				_ = SendCmd(pwServer, CmdReturn, nil, nil)
+				return
+			default:
+				_ = SendCmd(pwServer, CmdReturn, []uint32{0}, nil)
+			}
+		}
+	}()
+
+	client, err := OpenStreams(context.Background(), prClient, pwClient, Config{})
+	if err != nil {
+		t.Fatalf("OpenStreams error: %v", err)
+	}
+	defer func() {
+		_ = client.Close()
+		<-serverDone
+	}()
+
+	coll := TitleCollection{
+		Handle: 0x1,
+		Titles: []Title{
+			{
+				Index:          0,
+				Handle:         0x20,
+				SourceFileName: "00800.mpls",
+				NameWritable:   true,
+				Tracks: []Track{
+					{Index: 0, Handle: 0x200, Type: "Video"},
+					{Index: 1, Handle: 0x201, Type: "Audio", OrderWeightWritable: false, LangCodeWritable: true},
+					{Index: 2, Handle: 0x202, Type: "Audio", OrderWeightWritable: true, LangCodeWritable: true},
+				},
+			},
+		},
+	}
+
+	titleName := "Custom Movie Title"
+	chi := "zh-Hant"
+	eng := "eng"
+	// Reordered [0x202, 0x201], but 0x201 has OrderWeightWritable=false,
+	// so MakeMKV exports 0x201 as a1 and 0x202 as a2.
+	res, err := ApplyExportSelection(context.Background(), client, coll, ExportSpec{
+		Playlist:  "00800",
+		TitleName: &titleName,
+		Tracks: []TrackExportSpec{
+			{Handle: 0x202, Language: &chi},
+			{Handle: 0x201, Language: &eng},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApplyExportSelection error: %v", err)
+	}
+
+	mu.Lock()
+	gotTitleName := titleNameWritten
+	mu.Unlock()
+	if gotTitleName != "Custom Movie Title" {
+		t.Fatalf("expected title name written to MakeMKV, got %q", gotTitleName)
+	}
+	if res.TitleNameFallback != nil {
+		t.Fatalf("did not expect TitleNameFallback when writable, got %v", *res.TitleNameFallback)
+	}
+	if res.Tracks[0].Handle != 0x202 || res.Tracks[0].Selector != "a2" {
+		t.Fatalf("expected reordered track 0x202 to receive source-order selector a2, got %+v", res.Tracks[0])
+	}
+	if res.Tracks[1].Handle != 0x201 || res.Tracks[1].Selector != "a1" {
+		t.Fatalf("expected track 0x201 to receive source-order selector a1, got %+v", res.Tracks[1])
+	}
+}
+
+func TestHydrateCollectionForPlaylistDetailedCountsMultiAngleMatches(t *testing.T) {
+	prClient, pwServer := io.Pipe()
+	prServer, pwClient := io.Pipe()
+
+	titles := []struct {
+		handle uint64
+		source string
+	}{
+		{handle: 0x100, source: "00800.mpls"},
+		{handle: 0x200, source: "00800.MPLS"},
+		{handle: 0x300, source: "00001.mpls"},
+	}
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		defer pwServer.Close()
+
+		_, _ = pwServer.Write([]byte("A0001:pipe$"))
+		_, _ = pwServer.Write([]byte{0xaa})
+		var ack [1]byte
+		if _, err := io.ReadFull(prServer, ack[:]); err != nil {
+			return
+		}
+
+		scratch := make([]byte, DefaultScratchSize)
+		for {
+			cmd, args, _, err := RecvCmd(prServer, scratch)
+			if err != nil {
+				return
+			}
+			switch cmd {
+			case CmdCallAppGetString:
+				_ = SendCmd(pwServer, CmdReturn, []uint32{0}, nil)
+			case CmdCallOpenFile:
+				_ = SendCmd(pwServer, CmdBackEnterJobMode, []uint32{0}, nil)
+				_, _, _, _ = RecvCmd(prServer, scratch)
+				_ = SendCmd(pwServer, CmdReturn, []uint32{1}, nil)
+			case CmdCallOnIdle:
+				_ = SendCmd(pwServer, CmdBackSetTitleCollInfo, []uint32{0x1, 0, uint32(len(titles))}, nil)
+				_, _, _, _ = RecvCmd(prServer, scratch)
+				for i, title := range titles {
+					loT, hiT := EncodeHandle(title.handle)
+					_ = SendCmd(pwServer, CmdBackSetTitleInfo, []uint32{uint32(i), loT, hiT, 0, 0, 0, 0}, nil)
+					_, _, _, _ = RecvCmd(prServer, scratch)
+				}
+				_ = SendCmd(pwServer, CmdBackLeaveJobMode, nil, nil)
+				_, _, _, _ = RecvCmd(prServer, scratch)
+				_ = SendCmd(pwServer, CmdReturn, nil, nil)
+			case CmdCallGetUiItemState:
+				_ = SendCmd(pwServer, CmdReturn, []uint32{UiItemStateEnabled}, nil)
+			case CmdCallGetUiItemInfo:
+				h := DecodeHandle(args[0], args[1])
+				sent := false
+				if args[2] == AttrSourceFileName {
+					for _, title := range titles {
+						if title.handle == h {
+							_ = SendCmd(pwServer, CmdReturn, []uint32{0, 1, 0}, EncodeCStr(title.source))
+							sent = true
+							break
+						}
+					}
+				}
+				if !sent {
+					_ = SendCmd(pwServer, CmdReturn, []uint32{0, 0, 0}, nil)
+				}
+			case CmdCallSignalExit:
+				_ = SendCmd(pwServer, CmdReturn, nil, nil)
+				return
+			default:
+				_ = SendCmd(pwServer, CmdReturn, []uint32{0}, nil)
+			}
+		}
+	}()
+
+	client, err := OpenStreams(context.Background(), prClient, pwClient, Config{})
+	if err != nil {
+		t.Fatalf("OpenStreams error: %v", err)
+	}
+	defer func() {
+		_ = client.Close()
+		<-serverDone
+	}()
+
+	if err := client.OpenFile(context.Background(), "/fake/disc/BDMV/index.bdmv", 0); err != nil {
+		t.Fatalf("OpenFile error: %v", err)
+	}
+
+	_, target, matchCount, err := HydrateCollectionForPlaylistDetailed(context.Background(), client, "00800.MPLS")
+	if err != nil {
+		t.Fatalf("HydrateCollectionForPlaylistDetailed error: %v", err)
+	}
+	if matchCount != 2 || target.Handle != 0x100 {
+		t.Fatalf("got matchCount=%d handle=%#x, want matchCount=2 handle=0x100", matchCount, target.Handle)
+	}
+}

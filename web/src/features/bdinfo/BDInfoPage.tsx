@@ -43,6 +43,7 @@ export function BDInfoPage({
             rows={16}
             placeholder={text.bdinfo.placeholder}
           />
+          {loading ? <p className="muted-text bdinfo-loading-hint">{text.bdinfo.resolvingHint}</p> : null}
           {error ? <p className="error-text">{error}</p> : null}
           <div className="row bdinfo-actions">
             <Button variant="subtle" onClick={onBack}>

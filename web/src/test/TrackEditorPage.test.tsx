@@ -107,7 +107,7 @@ describe('TrackEditorPage', () => {
     ]);
     expect(
       within(subtitleTable).getAllByRole('columnheader').map((header) => header.textContent?.trim()),
-    ).toEqual(['Move', 'ID', 'Track', 'Language', 'Include', 'Default']);
+    ).toEqual(['Move', 'ID', 'Track', 'Language', 'Include', 'Default', 'Forced']);
 
     expect(screen.getByText('A1')).toBeInTheDocument();
     expect(screen.getByText('A2')).toBeInTheDocument();
@@ -277,8 +277,8 @@ describe('TrackEditorPage', () => {
       expect.objectContaining({
         audio: [
           expect.objectContaining({ id: 'A2' }),
-          expect.objectContaining({ id: 'A1' }),
           expect.objectContaining({ id: 'A3' }),
+          expect.objectContaining({ id: 'A1' }),
         ],
       }),
     );
@@ -395,5 +395,75 @@ describe('TrackEditorPage', () => {
     expect(screen.getByRole('heading', { name: /^subtitles$/i }).closest('.editor-track-section')).not.toBeNull();
     expect(screen.getAllByRole('table')[0].closest('.track-section-panel')).not.toBeNull();
     expect(screen.getAllByRole('table')[1].closest('.track-section-panel')).not.toBeNull();
+  });
+
+  it('renders resolve warnings, filename validation/reset, reorder buttons, select-all, and forced switch', () => {
+    const onChange = vi.fn();
+    const onResetFilename = vi.fn();
+    render(
+      <TrackEditorPage
+        locale="en"
+        draft={createDraft()}
+        warnings={[{ code: 'multi_angle_playlist', message: 'Playlist matched 2 angle titles' }]}
+        filenamePreview="Demo.mkv"
+        outputFilename="Bad:Name.mkv"
+        filenameEdited={true}
+        onFilenameChange={vi.fn()}
+        onResetFilename={onResetFilename}
+        onChange={onChange}
+        onNext={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('Playlist matched 2 angle titles');
+    expect(screen.getByText(/cannot contain \/ \\ :/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /continue to review/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /reset to preview/i }));
+    expect(onResetFilename).toHaveBeenCalledTimes(1);
+
+    expect(screen.getByRole('button', { name: 'Move up English Atmos' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Move down English Atmos' }));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        audio: [
+          expect.objectContaining({ id: 'A2' }),
+          expect.objectContaining({ id: 'A1' }),
+        ],
+      }),
+    );
+
+    onChange.mockClear();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Deselect All' })[0]);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        audio: [
+          expect.objectContaining({ id: 'A1', selected: false, default: false }),
+          expect.objectContaining({ id: 'A2', selected: false, default: false }),
+        ],
+      }),
+    );
+
+    onChange.mockClear();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Select All' })[1]);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        subtitles: [
+          expect.objectContaining({ id: 'S1', selected: true }),
+          expect.objectContaining({ id: 'S2', selected: true }),
+        ],
+      }),
+    );
+
+    onChange.mockClear();
+    fireEvent.click(screen.getByRole('switch', { name: /forced english pgs/i }));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        subtitles: [
+          expect.objectContaining({ id: 'S1', forced: true }),
+          expect.objectContaining({ id: 'S2' }),
+        ],
+      }),
+    );
   });
 });

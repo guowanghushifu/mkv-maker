@@ -8,7 +8,9 @@ import (
 	"strings"
 )
 
-func validateNewOutputPathWithinRoot(root, candidate string) error {
+var errOutputFileExists = errors.New("output file already exists")
+
+func validateNewOutputPathWithinRoot(root, candidate string, allowOverwrite bool) error {
 	if !isPathWithinRoot(root, candidate) {
 		return fmt.Errorf("output path is outside output root")
 	}
@@ -24,6 +26,9 @@ func validateNewOutputPathWithinRoot(root, candidate string) error {
 	case info.IsDir():
 		return fmt.Errorf("output path must be a file")
 	case info.Mode().IsRegular():
+		if !allowOverwrite {
+			return errOutputFileExists
+		}
 		return nil
 	default:
 		return fmt.Errorf("output path must be a regular file")

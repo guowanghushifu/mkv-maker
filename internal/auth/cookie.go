@@ -31,6 +31,14 @@ func NewCookieAuth(password string, maxAge time.Duration) *CookieAuth {
 	}
 }
 
+// WithClock overrides the clock function used to compute and validate cookie expirations.
+func (a *CookieAuth) WithClock(now func() time.Time) *CookieAuth {
+	if a != nil && now != nil {
+		a.clockNow = now
+	}
+	return a
+}
+
 func (a *CookieAuth) Issue() (string, error) {
 	expiryUnix := a.clockNow().Add(a.maxAge).Unix()
 	expiryText := strconv.FormatInt(expiryUnix, 10)

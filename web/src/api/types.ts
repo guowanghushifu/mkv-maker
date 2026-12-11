@@ -23,6 +23,11 @@ export type ParsedBDInfo = {
   rawText: string;
 };
 
+export type ResolveWarning = {
+  code: string;
+  message: string;
+};
+
 export type DraftVideo = {
   name: string;
   codec: string;
@@ -56,6 +61,7 @@ export type CreateJobRequest = {
   sourceId: string;
   playlistName: string;
   outputFilename: string;
+  overwrite?: boolean;
   title: string;
   video: DraftVideo;
   audio: DraftTrack[];

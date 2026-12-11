@@ -25,8 +25,9 @@ type PropEditTrackPatch struct {
 
 // PropEditSpec defines all in-place mkvpropedit edits to apply to an MKV file.
 type PropEditSpec struct {
-	VideoName *string
-	Tracks    []PropEditTrackPatch
+	SegmentTitle *string
+	VideoName    *string
+	Tracks       []PropEditTrackPatch
 }
 
 // PropEditRunner executes mkvpropedit to apply in-place metadata patches.
@@ -34,12 +35,35 @@ type PropEditRunner struct {
 	Binary string
 }
 
+// ResolveChineseBCP47Tag normalizes Chinese language tags ("chi", "zho", "zh", "zh-*")
+// into BCP 47 tags while preserving explicit Traditional/regional subtags (e.g. zh-Hant, zh-TW, zh-HK).
+func ResolveChineseBCP47Tag(language string) (string, bool) {
+	trimmed := strings.TrimSpace(language)
+	normalized := strings.ToLower(trimmed)
+	switch normalized {
+	case "chi", "zho", "zh", "zh-hans", "zh-cn", "zh-sg", "zh-":
+		return "zh-Hans", true
+	case "zh-hant":
+		return "zh-Hant", true
+	case "zh-tw":
+		return "zh-TW", true
+	case "zh-hk":
+		return "zh-HK", true
+	case "zh-mo":
+		return "zh-MO", true
+	}
+	if strings.HasPrefix(normalized, "zh-") && len(trimmed) > 3 {
+		return "zh-" + trimmed[3:], true
+	}
+	return "", false
+}
+
 // NeedsChineseBCP47Patch reports whether language matches a Chinese language tag
 // ("chi", "zho", "zh", or "zh-*", case-insensitive) that should be normalized
-// to BCP 47 "zh-Hans".
+// to a BCP 47 tag via mkvpropedit.
 func NeedsChineseBCP47Patch(language string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(language))
-	return normalized == "chi" || normalized == "zho" || normalized == "zh" || strings.HasPrefix(normalized, "zh-")
+	_, ok := ResolveChineseBCP47Tag(language)
+	return ok
 }
 
 // BuildMKVPropEditArgs builds the mkvpropedit argument list for spec.
@@ -95,6 +119,9 @@ func buildMKVPropEditArgs(mkvPath string, spec PropEditSpec) ([]string, error) {
 	}
 
 	var editArgs []string
+	if spec.SegmentTitle != nil {
+		editArgs = append(editArgs, "--edit", "info", "--set", "title="+*spec.SegmentTitle)
+	}
 	if spec.VideoName != nil {
 		editArgs = append(editArgs, "--edit", "track:v1", "--set", "name="+*spec.VideoName)
 	}

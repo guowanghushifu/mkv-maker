@@ -34,6 +34,8 @@ function App() {
       onToggleLocale={workflow.toggleLocale}
       onBackToScan={workflow.handleStartNextRemux}
       backToScanDisabled={workflow.currentJob?.status === 'running'}
+      showViewActiveJob={workflow.currentJob?.status === 'running' && workflow.currentStep !== 'review'}
+      onViewActiveJob={workflow.openActiveJob}
       context={workflow.layoutContext}
     >
       {workflow.step === 'scan' ? (
@@ -67,16 +69,20 @@ function App() {
         <TrackEditorPage
           locale={workflow.locale}
           draft={workflow.draft}
+          warnings={workflow.resolveWarnings}
           filenamePreview={workflow.filenamePreview}
           outputFilename={workflow.outputFilename}
+          filenameEdited={workflow.filenameEdited}
           onFilenameChange={workflow.updateOutputFilename}
+          onResetFilename={workflow.resetOutputFilename}
           onChange={workflow.updateDraft}
           onBack={() => workflow.goToStep('bdinfo')}
           onNext={() => workflow.goToStep('review')}
         />
       ) : null}
 
-      {workflow.step === 'review' && workflow.selectedSource && workflow.parsedBDInfo && workflow.draft ? (
+      {workflow.step === 'review' &&
+      ((workflow.selectedSource && workflow.parsedBDInfo && workflow.draft) || workflow.currentJob) ? (
         <ReviewPage
           locale={workflow.locale}
           source={workflow.selectedSource}
@@ -88,12 +94,15 @@ function App() {
           stoppingJob={workflow.stoppingJob}
           startDisabled={workflow.currentJob?.status === 'running'}
           submitError={workflow.submitError}
+          overwriteConflictPath={workflow.overwriteConflictPath}
           currentJob={workflow.currentJob}
           currentLog={workflow.currentJobLog}
           onBack={() => workflow.goToStep('editor')}
           onStartNextRemux={workflow.handleStartNextRemux}
           onStopCurrentJob={workflow.handleStopCurrentJob}
           onSubmit={workflow.handleSubmitJob}
+          onConfirmOverwrite={() => workflow.handleSubmitJob({ overwrite: true })}
+          onCancelOverwrite={workflow.clearOverwriteConflict}
         />
       ) : null}
     </Layout>

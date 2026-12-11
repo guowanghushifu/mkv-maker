@@ -35,7 +35,7 @@ describe('prepareRemuxCompletionAlerts', () => {
   });
 
   it('requests notification permission without waiting for a slow audio resume', async () => {
-    let resolveResume: (() => void) | null = null;
+    let resolveResume = null as (() => void) | null;
     const resume = vi.fn(
       () =>
         new Promise<void>((resolve) => {
@@ -205,8 +205,7 @@ describe('showRemuxCompletionNotification', () => {
   });
 
   it('does nothing when notification permission is denied', () => {
-    const NotificationMock = vi.fn();
-    NotificationMock.permission = 'denied';
+    const NotificationMock = Object.assign(vi.fn(), { permission: 'denied' as const });
 
     vi.stubGlobal('Notification', NotificationMock);
 
@@ -220,15 +219,17 @@ describe('showRemuxCompletionNotification', () => {
 
   it('shows a notification and focuses the window when the notification is clicked', () => {
     const close = vi.fn();
-    let notificationInstance: { onclick: null | (() => void); close: () => void } | null = null;
-    const NotificationMock = vi.fn(function () {
-      notificationInstance = {
-        onclick: null,
-        close,
-      };
-      return notificationInstance;
-    });
-    NotificationMock.permission = 'granted';
+    let notificationInstance = null as { onclick: null | (() => void); close: () => void } | null;
+    const NotificationMock = Object.assign(
+      vi.fn(function () {
+        notificationInstance = {
+          onclick: null,
+          close,
+        };
+        return notificationInstance;
+      }),
+      { permission: 'granted' as const },
+    );
     const focus = vi.spyOn(window, 'focus').mockImplementation(() => undefined);
 
     vi.stubGlobal('Notification', NotificationMock);

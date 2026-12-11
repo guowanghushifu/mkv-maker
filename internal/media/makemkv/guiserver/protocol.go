@@ -184,6 +184,7 @@ const (
 	StreamFlagForcedSubtitles            uint64 = 4096
 	StreamFlagProfileSecondaryStream     uint64 = 16384
 	StreamFlagOffsetSequenceIdPresent    uint64 = 32768
+	StreamFlagDolbyVision                uint64 = 65536
 )
 
 // ApSettingId setting slot identifiers (44 constants, 0..43).

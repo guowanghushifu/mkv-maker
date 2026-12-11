@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { UnauthorizedError, createApiClient } from '../api/client';
+import { ApiError, UnauthorizedError, createApiClient } from '../api/client';
 
 describe('createApiClient', () => {
   afterEach(() => {
@@ -246,6 +246,41 @@ describe('createApiClient', () => {
       )
     );
     await expect(client.resolveSource('disc-1', 'bad')).rejects.toThrow('missing playlist name');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'output_file_exists',
+              message: 'output file already exists',
+              path: '/remux/Disc.mkv',
+            },
+          }),
+          {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        )
+      )
+    );
+    await expect(
+      client.submitJob({
+        sourceId: 'disc-1',
+        playlistName: '00800.MPLS',
+        outputFilename: 'Disc.mkv',
+        title: 'Disc',
+        video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p' },
+        audio: [],
+        subtitles: [],
+      })
+    ).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 409,
+      code: 'output_file_exists',
+      path: '/remux/Disc.mkv',
+    } satisfies Partial<ApiError>);
 
     vi.stubGlobal(
       'fetch',

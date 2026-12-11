@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -23,6 +24,10 @@ import (
 
 type SourceScanner interface {
 	Scan(root string) ([]media.SourceEntry, error)
+}
+
+type SourceLookup interface {
+	Lookup(root, id string) (media.SourceEntry, bool, error)
 }
 
 type SourcesHandler struct {
@@ -48,9 +53,15 @@ type resolveDraft struct {
 	Subtitles      []resolveTrack `json:"subtitles"`
 }
 
+type ResolveWarning struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 type resolveSourceResponse struct {
-	Draft  resolveDraft       `json:"draft"`
-	BDInfo mediabdinfo.Parsed `json:"bdinfo"`
+	Draft    resolveDraft       `json:"draft"`
+	BDInfo   mediabdinfo.Parsed `json:"bdinfo"`
+	Warnings []ResolveWarning   `json:"warnings,omitempty"`
 }
 
 type resolveVideo struct {
@@ -78,6 +89,8 @@ type PlaylistInspector interface {
 type MakeMKVInspection struct {
 	TitleID      int
 	PlaylistName string
+	AngleCount   int
+	Video        guiserver.VisibleVideo
 	Audio        []resolveTrack
 	Subtitles    []resolveTrack
 }
@@ -131,13 +144,12 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sources, err := h.Scanner.Scan(h.InputDir)
+	source, ok, err := resolveSourceEntry(h.Scanner, h.InputDir, sourceID)
 	if err != nil {
 		logResolveFailure(sourceID, "", "scan failed: %v", err)
 		writeScanError(w, h.InputDir, err)
 		return
 	}
-	source, ok := findSourceByID(sources, sourceID)
 	if !ok {
 		logResolveFailure(sourceID, "", "source not found")
 		apierror.Write(w, http.StatusNotFound, "source_not_found", "source not found")
@@ -196,7 +208,7 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			playlistRef,
 			err,
 		)
-		apierror.Write(w, http.StatusInternalServerError, "playlist_inspect_failed", "failed to inspect playlist tracks")
+		apierror.Write(w, http.StatusInternalServerError, "playlist_inspect_failed", fmt.Sprintf("failed to inspect playlist tracks: %v", err))
 		return
 	}
 
@@ -207,9 +219,54 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		HDRType:    parsed.Video.HDRType,
 	}
 	title := firstNonEmpty(parsed.DiscTitle, source.Name)
-	dvMergeEnabled := parsed.DVMergeEnabled || strings.Contains(strings.ToUpper(parsed.Video.HDRType), "DV")
+	bdHasDV := parsed.DVMergeEnabled || strings.Contains(strings.ToUpper(parsed.Video.HDRType), "DV")
+	dvMergeEnabled := bdHasDV
 
-	audio, audioMatched, audioMismatch := overlayResolveTrackNames(inspection.Audio, parsed.AudioLabels, parsed.AudioLanguages)
+	var warnings []ResolveWarning
+	if inspection.AngleCount > 1 {
+		warnings = append(warnings, ResolveWarning{
+			Code:    "multi_angle_playlist",
+			Message: fmt.Sprintf("playlist %s matched %d angle titles in MakeMKV; using title %d", playlistName, inspection.AngleCount, inspection.TitleID),
+		})
+	}
+	if mkCodec := canonicalVideoCodec(inspection.Video.Codec); mkCodec != "" && parsed.Video.Codec != "" {
+		if bdCodec := canonicalVideoCodec(parsed.Video.Codec); bdCodec != "" && mkCodec != bdCodec {
+			warnings = append(warnings, ResolveWarning{
+				Code:    "video_codec_mismatch",
+				Message: fmt.Sprintf("video codec differs between BDInfo (%s) and MakeMKV (%s)", parsed.Video.Codec, inspection.Video.Codec),
+			})
+		}
+	}
+	if mkHeight := extractResolutionHeight(inspection.Video.Resolution); mkHeight > 0 && parsed.Video.Resolution != "" {
+		if bdHeight := extractResolutionHeight(parsed.Video.Resolution); bdHeight > 0 && mkHeight != bdHeight {
+			warnings = append(warnings, ResolveWarning{
+				Code:    "video_resolution_mismatch",
+				Message: fmt.Sprintf("video resolution differs between BDInfo (%s) and MakeMKV (%s)", parsed.Video.Resolution, inspection.Video.Resolution),
+			})
+		}
+	}
+	hasInspectedVideo := inspection.Video.Codec != "" || inspection.Video.Resolution != "" || inspection.Video.DolbyVision
+	if hasInspectedVideo && inspection.Video.DolbyVision != bdHasDV {
+		if inspection.Video.DolbyVision && !bdHasDV {
+			dvMergeEnabled = true
+			if strings.TrimSpace(video.HDRType) == "" {
+				video.HDRType = "DV.HDR"
+			} else if !strings.Contains(strings.ToUpper(video.HDRType), "DV") {
+				video.HDRType = "DV." + strings.TrimSpace(video.HDRType)
+			}
+			warnings = append(warnings, ResolveWarning{
+				Code:    "video_dv_mismatch",
+				Message: "MakeMKV detected Dolby Vision stream even though BDInfo text did not report Dolby Vision; enabled Dolby Vision merge",
+			})
+		} else {
+			warnings = append(warnings, ResolveWarning{
+				Code:    "video_dv_mismatch",
+				Message: "BDInfo reported Dolby Vision, but MakeMKV did not detect a Dolby Vision stream in this playlist",
+			})
+		}
+	}
+
+	audio, audioMatched, audioMismatch := overlayAudioTrackNames(inspection.Audio, parsed.AudioLabels, parsed.AudioLanguages, parsed.AudioCodecs, parsed.AudioChannels)
 	if audioMismatch {
 		log.Printf(
 			"resolve sourceID=%s playlist=%s: audio track alignment mismatch makemkv=%d bdinfo=%d matched=%d",
@@ -219,6 +276,10 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			len(parsed.AudioLabels),
 			audioMatched,
 		)
+		warnings = append(warnings, ResolveWarning{
+			Code:    "audio_alignment_mismatch",
+			Message: fmt.Sprintf("audio track count/language mismatch between MakeMKV (%d) and BDInfo (%d); matched %d tracks", len(inspection.Audio), len(parsed.AudioLabels), audioMatched),
+		})
 	}
 	subtitles, subMatched, subMismatch := overlayResolveTrackNames(inspection.Subtitles, parsed.SubtitleLabels, parsed.SubtitleLanguages)
 	if subMismatch {
@@ -230,10 +291,16 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			len(parsed.SubtitleLabels),
 			subMatched,
 		)
+		warnings = append(warnings, ResolveWarning{
+			Code:    "subtitle_alignment_mismatch",
+			Message: fmt.Sprintf("subtitle track count/language mismatch between MakeMKV (%d) and BDInfo (%d); matched %d tracks", len(inspection.Subtitles), len(parsed.SubtitleLabels), subMatched),
+		})
 	}
 
 	resolvedBDInfo := parsed
 	resolvedBDInfo.PlaylistName = playlistName
+	resolvedBDInfo.DVMergeEnabled = dvMergeEnabled
+	resolvedBDInfo.Video.HDRType = video.HDRType
 
 	response := resolveSourceResponse{
 		Draft: resolveDraft{
@@ -246,7 +313,8 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			Audio:          audio,
 			Subtitles:      subtitles,
 		},
-		BDInfo: resolvedBDInfo,
+		BDInfo:   resolvedBDInfo,
+		Warnings: warnings,
 	}
 
 	encoded, err := json.Marshal(response)
@@ -322,6 +390,18 @@ func writeScanError(w http.ResponseWriter, inputDir string, err error) {
 	apierror.WriteWithPath(w, http.StatusInternalServerError, code, message, path)
 }
 
+func resolveSourceEntry(scanner SourceScanner, inputDir, sourceID string) (media.SourceEntry, bool, error) {
+	if lookup, ok := scanner.(SourceLookup); ok {
+		return lookup.Lookup(inputDir, sourceID)
+	}
+	sources, err := scanner.Scan(inputDir)
+	if err != nil {
+		return media.SourceEntry{}, false, err
+	}
+	source, ok := findSourceByID(sources, sourceID)
+	return source, ok, nil
+}
+
 func findSourceByID(sources []media.SourceEntry, id string) (media.SourceEntry, bool) {
 	targetID := strings.TrimSpace(id)
 	for _, source := range sources {
@@ -333,7 +413,20 @@ func findSourceByID(sources []media.SourceEntry, id string) (media.SourceEntry, 
 }
 
 func findPlaylistFilePath(sourcePath, playlistName string) (string, error) {
-	playlistDir := filepath.Join(sourcePath, "BDMV", "PLAYLIST")
+	bdmvDir := sourcePath
+	if !strings.EqualFold(filepath.Base(sourcePath), "BDMV") {
+		resolvedBDMV, err := findChildDirCaseInsensitive(sourcePath, "BDMV")
+		if err != nil {
+			return "", err
+		}
+		bdmvDir = resolvedBDMV
+	}
+
+	playlistDir, err := findChildDirCaseInsensitive(bdmvDir, "PLAYLIST")
+	if err != nil {
+		return "", err
+	}
+
 	exactPath := filepath.Join(playlistDir, playlistName)
 	if _, err := os.Stat(exactPath); err == nil {
 		return exactPath, nil
@@ -351,6 +444,26 @@ func findPlaylistFilePath(sourcePath, playlistName string) (string, error) {
 		}
 		if strings.EqualFold(entry.Name(), playlistName) {
 			return filepath.Join(playlistDir, entry.Name()), nil
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+func findChildDirCaseInsensitive(parent, target string) (string, error) {
+	exact := filepath.Join(parent, target)
+	if info, err := os.Stat(exact); err == nil && info.IsDir() {
+		return exact, nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.EqualFold(entry.Name(), target) {
+			return filepath.Join(parent, entry.Name()), nil
 		}
 	}
 	return "", os.ErrNotExist
@@ -433,6 +546,9 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
 		return MakeMKVInspection{}, fmt.Errorf("enable makemkv expert mode: %w", err)
 	}
+	if err := client.SetSettingInt(ctx, guiserver.SettingDvdMinimumTitleLength, 0); err != nil {
+		return MakeMKVInspection{}, fmt.Errorf("set makemkv minimum title length: %w", err)
+	}
 
 	if err := client.OpenFile(ctx, openPath, 0); err != nil {
 		return MakeMKVInspection{}, fmt.Errorf("open makemkv source %q: %w", openPath, err)
@@ -441,7 +557,7 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 		return MakeMKVInspection{}, err
 	}
 
-	_, title, err := guiserver.HydrateCollectionForPlaylist(ctx, client, playlistTarget)
+	_, title, matchCount, err := guiserver.HydrateCollectionForPlaylistDetailed(ctx, client, playlistTarget)
 	if err != nil {
 		return MakeMKVInspection{}, err
 	}
@@ -455,6 +571,8 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 	inspection := MakeMKVInspection{
 		TitleID:      title.Index,
 		PlaylistName: resolvedPlaylist,
+		AngleCount:   matchCount,
+		Video:        guiserver.CollectVisibleVideo(title),
 		Audio:        makeResolveTracks(audio, true, false),
 		Subtitles:    makeResolveTracks(subtitles, false, true),
 	}
@@ -536,6 +654,14 @@ type trackAlignmentPair struct {
 }
 
 func overlayResolveTrackNames(base []resolveTrack, labels []string, bdLanguages []string) ([]resolveTrack, int, bool) {
+	return overlayTrackNamesWithMeta(base, labels, bdLanguages, nil, nil)
+}
+
+func overlayAudioTrackNames(base []resolveTrack, labels, bdLanguages, bdCodecs, bdChannels []string) ([]resolveTrack, int, bool) {
+	return overlayTrackNamesWithMeta(base, labels, bdLanguages, bdCodecs, bdChannels)
+}
+
+func overlayTrackNamesWithMeta(base []resolveTrack, labels, bdLanguages, bdCodecs, bdChannels []string) ([]resolveTrack, int, bool) {
 	tracks := make([]resolveTrack, len(base))
 	copy(tracks, base)
 	if len(tracks) == 0 || len(labels) == 0 {
@@ -597,33 +723,21 @@ func overlayResolveTrackNames(base []resolveTrack, labels []string, bdLanguages 
 			return tracks, len(tracks), false
 		}
 
-		lcsPairs := alignTracksByLanguageLCS(mkLangs, bdLangs)
-		if len(lcsPairs) > posMatches {
-			for _, pair := range lcsPairs {
-				applyPair(pair.baseIdx, pair.labelIdx)
-			}
-			return tracks, len(lcsPairs), true
-		}
-		if posMatches*2 >= comparable {
-			for i := range tracks {
-				applyPair(i, i)
-			}
-			return tracks, len(tracks), true
-		}
-		for _, pair := range lcsPairs {
+		pairs := alignTracksWeighted(tracks, mkLangs, bdLangs, bdCodecs, bdChannels)
+		for _, pair := range pairs {
 			applyPair(pair.baseIdx, pair.labelIdx)
 		}
-		return tracks, len(lcsPairs), true
+		return tracks, len(pairs), true
 	}
 
-	lcsPairs := alignTracksByLanguageLCS(mkLangs, bdLangs)
-	for _, pair := range lcsPairs {
+	pairs := alignTracksWeighted(tracks, mkLangs, bdLangs, bdCodecs, bdChannels)
+	for _, pair := range pairs {
 		applyPair(pair.baseIdx, pair.labelIdx)
 	}
-	return tracks, len(lcsPairs), true
+	return tracks, len(pairs), true
 }
 
-func alignTracksByLanguageLCS(mkLangs, bdLangs []string) []trackAlignmentPair {
+func alignTracksWeighted(tracks []resolveTrack, mkLangs, bdLangs, bdCodecs, bdChannels []string) []trackAlignmentPair {
 	m := len(mkLangs)
 	n := len(bdLangs)
 	if m == 0 || n == 0 {
@@ -636,24 +750,30 @@ func alignTracksByLanguageLCS(mkLangs, bdLangs []string) []trackAlignmentPair {
 	}
 	for i := m - 1; i >= 0; i-- {
 		for j := n - 1; j >= 0; j-- {
-			if mkLangs[i] != "" && mkLangs[i] == bdLangs[j] {
-				dp[i][j] = 1 + dp[i+1][j+1]
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
+			best := dp[i+1][j]
+			if dp[i][j+1] > best {
+				best = dp[i][j+1]
 			}
+			if score, ok := pairAlignmentScore(tracks[i], mkLangs[i], bdLangs[j], sliceAt(bdCodecs, j), sliceAt(bdChannels, j)); ok {
+				candidate := score + dp[i+1][j+1]
+				if candidate > best {
+					best = candidate
+				}
+			}
+			dp[i][j] = best
 		}
 	}
 
-	pairs := make([]trackAlignmentPair, 0, dp[0][0])
+	pairs := make([]trackAlignmentPair, 0, min(m, n))
 	i, j := 0, 0
 	for i < m && j < n {
-		if mkLangs[i] != "" && mkLangs[i] == bdLangs[j] && dp[i][j] == 1+dp[i+1][j+1] {
-			pairs = append(pairs, trackAlignmentPair{baseIdx: i, labelIdx: j})
-			i++
-			j++
-			continue
+		if score, ok := pairAlignmentScore(tracks[i], mkLangs[i], bdLangs[j], sliceAt(bdCodecs, j), sliceAt(bdChannels, j)); ok {
+			if dp[i][j] == score+dp[i+1][j+1] {
+				pairs = append(pairs, trackAlignmentPair{baseIdx: i, labelIdx: j})
+				i++
+				j++
+				continue
+			}
 		}
 		if dp[i+1][j] >= dp[i][j+1] {
 			i++
@@ -662,6 +782,126 @@ func alignTracksByLanguageLCS(mkLangs, bdLangs []string) []trackAlignmentPair {
 		}
 	}
 	return pairs
+}
+
+func pairAlignmentScore(track resolveTrack, mkLang, bdLang, bdCodec, bdChannel string) (int, bool) {
+	if mkLang == "" || bdLang == "" || mkLang != bdLang {
+		return 0, false
+	}
+	score := 100
+	mkCodec, mkCh := splitMakeMKVCodecLabel(track.CodecLabel)
+	canonMKCodec := canonicalAudioCodecForAlign(mkCodec)
+	canonBDCodec := canonicalAudioCodecForAlign(bdCodec)
+	if canonMKCodec != "" && canonBDCodec != "" {
+		if canonMKCodec == canonBDCodec {
+			score += 20
+		} else {
+			score -= 5
+		}
+	}
+	if mkCh != "" && bdChannel != "" {
+		if mkCh == bdChannel {
+			score += 10
+		} else {
+			score -= 2
+		}
+	}
+	return score, true
+}
+
+func splitMakeMKVCodecLabel(label string) (string, string) {
+	trimmed := strings.TrimSpace(label)
+	if trimmed == "" {
+		return "", ""
+	}
+	for _, ch := range []string{"7.1", "6.1", "5.1", "2.1", "2.0", "1.0"} {
+		suffix := "." + ch
+		if strings.HasSuffix(trimmed, suffix) {
+			return strings.TrimSuffix(trimmed, suffix), ch
+		}
+	}
+	return trimmed, ""
+}
+
+func canonicalAudioCodecForAlign(value string) string {
+	upper := strings.ToUpper(strings.TrimSpace(value))
+	upper = strings.TrimSuffix(upper, ".ATMOS")
+	switch {
+	case upper == "":
+		return ""
+	case strings.Contains(upper, "TRUEHD"):
+		return "TRUEHD"
+	case strings.Contains(upper, "DDP"), strings.Contains(upper, "E-AC3"), strings.Contains(upper, "EAC3"), strings.Contains(upper, "DD+"):
+		return "DDP"
+	case upper == "DD" || strings.Contains(upper, "AC3") || strings.Contains(upper, "AC-3"):
+		return "DD"
+	case strings.Contains(upper, "DTS-HD.MA"), strings.Contains(upper, "DTS-HD MA"), strings.Contains(upper, "DTS-X"), strings.Contains(upper, "DTS:X"):
+		return "DTS-HD.MA"
+	case strings.Contains(upper, "DTS-HD"):
+		return "DTS-HD"
+	case strings.Contains(upper, "DTS"):
+		return "DTS"
+	case strings.Contains(upper, "LPCM"), strings.Contains(upper, "PCM"):
+		return "LPCM"
+	case strings.Contains(upper, "FLAC"):
+		return "FLAC"
+	case strings.Contains(upper, "AAC"):
+		return "AAC"
+	default:
+		return upper
+	}
+}
+
+func sliceAt(items []string, idx int) string {
+	if idx < 0 || idx >= len(items) {
+		return ""
+	}
+	return items[idx]
+}
+
+var (
+	resolutionWxHPattern    = regexp.MustCompile(`(?i)\d+\s*[x×]\s*(\d+)`)
+	resolutionHeightPattern = regexp.MustCompile(`(?i)(\d{3,4})\s*[pi]?`)
+)
+
+func extractResolutionHeight(value string) int {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return 0
+	}
+	if match := resolutionWxHPattern.FindStringSubmatch(trimmed); len(match) == 2 {
+		if h, err := strconv.Atoi(match[1]); err == nil {
+			return h
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "4k" || strings.Contains(lower, "uhd") {
+		return 2160
+	}
+	if match := resolutionHeightPattern.FindStringSubmatch(trimmed); len(match) == 2 {
+		if h, err := strconv.Atoi(match[1]); err == nil {
+			return h
+		}
+	}
+	return 0
+}
+
+func canonicalVideoCodec(value string) string {
+	upper := strings.ToUpper(strings.TrimSpace(value))
+	switch {
+	case upper == "":
+		return ""
+	case strings.Contains(upper, "HEVC"), strings.Contains(upper, "H.265"), strings.Contains(upper, "H265"), strings.Contains(upper, "MPEGH"), strings.Contains(upper, "MPEG-H"):
+		return "HEVC"
+	case strings.Contains(upper, "AVC"), strings.Contains(upper, "H.264"), strings.Contains(upper, "H264"), strings.Contains(upper, "MPEG-4"), strings.Contains(upper, "MPEG4"):
+		return "AVC"
+	case strings.Contains(upper, "VC-1"), strings.Contains(upper, "VC1"), strings.Contains(upper, "WVC1"):
+		return "VC-1"
+	case strings.Contains(upper, "MPEG-2"), strings.Contains(upper, "MPEG2"):
+		return "MPEG-2"
+	default:
+		return upper
+	}
 }
 
 func canonicalTrackLanguage(value string) string {

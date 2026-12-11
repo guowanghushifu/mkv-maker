@@ -9,12 +9,30 @@ func NormalizeAudioCodecLabel(parts ...string) string {
 	}
 
 	combined := strings.ToUpper(strings.Join(cleaned, " / "))
-	resolved := make([]string, 0, 2)
-	if codec := detectAudioCodecBase(cleaned[0]); codec != "" {
-		resolved = append(resolved, codec)
+	codec := ""
+	for _, part := range cleaned {
+		if detected := detectAudioCodecBase(part); detected != "" {
+			codec = detected
+			break
+		}
 	}
-	if channels := extractChannelLayout(combined); channels != "" {
-		resolved = append(resolved, channels)
+	if strings.Contains(combined, "DTS:X") || strings.Contains(combined, "DTS-X") || strings.Contains(combined, "DTSX") {
+		codec = "DTS-HD.MA"
+	}
+	if codec == "" {
+		return ""
+	}
+
+	resolved := make([]string, 0, 3)
+	resolved = append(resolved, codec)
+	if (codec == "TrueHD" || codec == "DDP") && strings.Contains(combined, "ATMOS") {
+		resolved = append(resolved, "Atmos")
+	}
+	for _, part := range cleaned {
+		if channels := extractChannelLayout(strings.ToUpper(part)); channels != "" {
+			resolved = append(resolved, channels)
+			break
+		}
 	}
 	return strings.Join(resolved, ".")
 }
@@ -22,15 +40,15 @@ func NormalizeAudioCodecLabel(parts ...string) string {
 func detectAudioCodecBase(value string) string {
 	normalized := normalizeAudioCodecShortname(value)
 	switch normalized {
-	case "DD", "AC3":
+	case "DD", "AC3", "DOLBYDIGITAL":
 		return "DD"
-	case "DDPLUS", "EAC3", "DDP":
+	case "DDPLUS", "EAC3", "DDP", "DDPLUSATMOS", "DDPATMOS", "EAC3ATMOS", "DOLBYDIGITALPLUS":
 		return "DDP"
-	case "TRUEHD":
+	case "TRUEHD", "TRUEHDATMOS":
 		return "TrueHD"
-	case "DTSHDMA":
+	case "DTSHDMA", "DTSX", "DTSXMA", "DTSHDMADTSX", "DTSHDX":
 		return "DTS-HD.MA"
-	case "DTSHD":
+	case "DTSHD", "DTSHDHRA", "DTSHDHIGHRESOLUTIONAUDIO":
 		return "DTS-HD"
 	case "DTS":
 		return "DTS"

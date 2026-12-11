@@ -205,4 +205,29 @@ describe('Layout', () => {
     );
     expect(screen.getByRole('button', { name: /back to scan/i })).toBeInTheDocument();
   });
+
+  it('renders a jump-to-active-job button when showViewActiveJob is enabled', () => {
+    const onViewActiveJob = vi.fn();
+    render(
+      <Layout
+        currentStep="scan"
+        locale="en"
+        onToggleLocale={vi.fn()}
+        showViewActiveJob={true}
+        onViewActiveJob={onViewActiveJob}
+        context={{
+          source: 'Disc',
+          playlist: '00800.MPLS',
+          output: 'Disc.mkv',
+          task: 'Running',
+        }}
+      >
+        <div>scan body</div>
+      </Layout>
+    );
+
+    const viewBtn = screen.getByRole('button', { name: /view active job/i });
+    viewBtn.click();
+    expect(onViewActiveJob).toHaveBeenCalledTimes(1);
+  });
 });

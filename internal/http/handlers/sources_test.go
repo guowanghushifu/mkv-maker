@@ -15,6 +15,7 @@ import (
 
 	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 	"github.com/guowanghushifu/mkv-maker/internal/media"
+	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 )
 
 type stubSourceScanner struct {
@@ -1179,4 +1180,268 @@ func TestOverlayResolveTrackNamesHardenedAlignment(t *testing.T) {
 			t.Fatalf("expected shifted LCS alignment %+v, got %+v", wantNames, gotNames)
 		}
 	})
+}
+
+type lookupOnlySourceScanner struct {
+	entry media.SourceEntry
+}
+
+func (lookupOnlySourceScanner) Scan(string) ([]media.SourceEntry, error) {
+	return nil, os.ErrPermission
+}
+
+func (s lookupOnlySourceScanner) Lookup(_ string, id string) (media.SourceEntry, bool, error) {
+	if id == s.entry.ID {
+		return s.entry, true, nil
+	}
+	return media.SourceEntry{}, false, nil
+}
+
+func TestSourcesHandlerResolveWarningsAndDVUpgrade(t *testing.T) {
+	t.Run("emits multi-angle, codec, resolution, dv upgrade, and audio alignment warnings", func(t *testing.T) {
+		inputRoot := t.TempDir()
+		sourceID := "2024/Disc"
+		sourcePath := filepath.Join(inputRoot, sourceID)
+		if err := os.MkdirAll(filepath.Join(sourcePath, "BDMV", "PLAYLIST"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sourcePath, "BDMV", "PLAYLIST", "00800.MPLS"), []byte("mpls"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+			items: []media.SourceEntry{{ID: sourceID, Name: "Disc", Path: sourcePath, Type: media.SourceBDMV}},
+		}, stubPlaylistInspector{
+			result: MakeMKVInspection{
+				PlaylistName: "00800.MPLS",
+				TitleID:      3,
+				AngleCount:   2,
+				Video: guiserver.VisibleVideo{
+					Codec:       "MPEG-4 AVC",
+					Resolution:  "1920x1080",
+					DolbyVision: true,
+				},
+				Audio: []resolveTrack{
+					{ID: "A1", Name: "MKV TrueHD", Language: "eng", CodecLabel: "TrueHD.7.1", SourceIndex: 0},
+					{ID: "A2", Name: "MKV DD 2.0", Language: "eng", CodecLabel: "DD.2.0", SourceIndex: 1},
+				},
+			},
+		})
+
+		raw := strings.Join([]string{
+			"PLAYLIST REPORT:",
+			"Name: 00800.MPLS",
+			"VIDEO:",
+			"MPEG-H HEVC Video  60000 kbps  2160p / 23.976 fps / 16:9 / HDR10+",
+			"AUDIO:",
+			"Dolby TrueHD Audio  English  3000 kbps  7.1 / English Main",
+			"Dolby Digital Audio  English  640 kbps  5.1 / English 5.1",
+			"Dolby Digital Audio  English  192 kbps  2.0 / English Commentary",
+		}, "\n")
+		body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": raw})
+		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		h.Resolve(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Draft struct {
+				DVMergeEnabled bool `json:"dvMergeEnabled"`
+				Video          struct {
+					HDRType string `json:"hdrType"`
+				} `json:"video"`
+				Audio []struct {
+					Name string `json:"name"`
+				} `json:"audio"`
+			} `json:"draft"`
+			Warnings []ResolveWarning `json:"warnings"`
+		}
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if !resp.Draft.DVMergeEnabled {
+			t.Fatal("expected MakeMKV Dolby Vision detection to enable dvMergeEnabled")
+		}
+		if resp.Draft.Video.HDRType != "DV.HDR10+" {
+			t.Fatalf("expected HDRType=DV.HDR10+, got %q", resp.Draft.Video.HDRType)
+		}
+		if got := []string{resp.Draft.Audio[0].Name, resp.Draft.Audio[1].Name}; !equalStringSlices(got, []string{"English Dolby TrueHD Audio", "English Commentary"}) {
+			t.Fatalf("expected weighted audio alignment to pick 2.0 commentary over 5.1, got %+v", got)
+		}
+		codes := make(map[string]bool, len(resp.Warnings))
+		for _, warn := range resp.Warnings {
+			codes[warn.Code] = true
+		}
+		for _, want := range []string{"multi_angle_playlist", "video_codec_mismatch", "video_resolution_mismatch", "video_dv_mismatch", "audio_alignment_mismatch"} {
+			if !codes[want] {
+				t.Fatalf("expected warning %q, got %+v", want, resp.Warnings)
+			}
+		}
+	})
+
+	t.Run("treats 1080i bdinfo and 1920x1080 makemkv as matching resolution and upgrades empty hdr to DV.HDR", func(t *testing.T) {
+		inputRoot := t.TempDir()
+		sourceID := "Interlaced"
+		sourcePath := filepath.Join(inputRoot, sourceID)
+		if err := os.MkdirAll(filepath.Join(sourcePath, "BDMV", "PLAYLIST"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sourcePath, "BDMV", "PLAYLIST", "00001.MPLS"), []byte("mpls"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+			items: []media.SourceEntry{{ID: sourceID, Name: "Disc", Path: sourcePath, Type: media.SourceBDMV}},
+		}, stubPlaylistInspector{
+			result: MakeMKVInspection{
+				PlaylistName: "00001.MPLS",
+				Video: guiserver.VisibleVideo{
+					Codec:       "HEVC",
+					Resolution:  "1920x1080",
+					DolbyVision: true,
+				},
+				Audio: []resolveTrack{{ID: "A1", Name: "English", Language: "eng", SourceIndex: 0}},
+			},
+		})
+
+		raw := "PLAYLIST REPORT:\nName: 00001.MPLS\nVIDEO:\nMPEG-H HEVC Video  30000 kbps  1080i / 29.970 fps\nAUDIO:\nLPCM Audio  English  2.0"
+		body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": raw})
+		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		h.Resolve(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var resp resolveSourceResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Draft.Video.HDRType != "DV.HDR" {
+			t.Fatalf("expected empty HDR upgraded to DV.HDR, got %q", resp.Draft.Video.HDRType)
+		}
+		for _, warn := range resp.Warnings {
+			if warn.Code == "video_resolution_mismatch" {
+				t.Fatalf("did not expect video_resolution_mismatch for 1080i vs 1920x1080, got %+v", resp.Warnings)
+			}
+		}
+	})
+
+	t.Run("warns when BDInfo claims Dolby Vision but MakeMKV does not detect it", func(t *testing.T) {
+		inputRoot := t.TempDir()
+		sourceID := "NoDV"
+		sourcePath := filepath.Join(inputRoot, sourceID)
+		if err := os.MkdirAll(filepath.Join(sourcePath, "BDMV", "PLAYLIST"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sourcePath, "BDMV", "PLAYLIST", "00002.MPLS"), []byte("mpls"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+			items: []media.SourceEntry{{ID: sourceID, Name: "Disc", Path: sourcePath, Type: media.SourceBDMV}},
+		}, stubPlaylistInspector{
+			result: MakeMKVInspection{
+				PlaylistName: "00002.MPLS",
+				Video:        guiserver.VisibleVideo{Codec: "HEVC", Resolution: "3840x2160", DolbyVision: false},
+				Audio:        []resolveTrack{{ID: "A1", Name: "English", Language: "eng", SourceIndex: 0}},
+			},
+		})
+
+		raw := "PLAYLIST REPORT:\nName: 00002.MPLS\nVIDEO:\nMPEG-H HEVC Video  60000 kbps  2160p / 23.976 fps / Dolby Vision\nAUDIO:\nDolby TrueHD Audio  English  7.1"
+		body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": raw})
+		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		h.Resolve(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var resp resolveSourceResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, warn := range resp.Warnings {
+			if warn.Code == "video_dv_mismatch" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected video_dv_mismatch warning, got %+v", resp.Warnings)
+		}
+	})
+}
+
+func TestOverlayAudioTrackNamesNeverOverwritesConflictingLanguage(t *testing.T) {
+	base := []resolveTrack{
+		{ID: "A1", Name: "MKV Eng", Language: "eng", CodecLabel: "TrueHD.7.1"},
+		{ID: "A2", Name: "MKV Chi", Language: "chi", CodecLabel: "DTS-HD.MA.5.1"},
+		{ID: "A3", Name: "MKV Jpn", Language: "jpn", CodecLabel: "LPCM.2.0"},
+	}
+	labels := []string{"English Main", "国语配音", "Deutsch"}
+	bdLangs := []string{"English", "Chinese", "German"}
+
+	got, matched, mismatch := overlayAudioTrackNames(base, labels, bdLangs, nil, nil)
+	if !mismatch || matched != 2 {
+		t.Fatalf("expected mismatch=true matched=2, got mismatch=%v matched=%d", mismatch, matched)
+	}
+	wantNames := []string{"English Main", "国语配音", "MKV Jpn"}
+	gotNames := []string{got[0].Name, got[1].Name, got[2].Name}
+	if !equalStringSlices(gotNames, wantNames) {
+		t.Fatalf("expected conflicting language NOT overwritten, got %+v want %+v", gotNames, wantNames)
+	}
+}
+
+func TestOverlayAudioTrackNamesUsesCodecAndChannelsWhenAvailable(t *testing.T) {
+	base := []resolveTrack{
+		{ID: "A1", Name: "MKV TrueHD", Language: "eng", CodecLabel: "TrueHD.7.1"},
+		{ID: "A2", Name: "MKV DD 2.0", Language: "eng", CodecLabel: "DD.2.0"},
+	}
+	labels := []string{"Eng TrueHD 7.1", "Eng DD 5.1", "Eng DD 2.0"}
+	bdLangs := []string{"English", "English", "English"}
+	bdCodecs := []string{"TrueHD", "DD", "DD"}
+	bdChannels := []string{"7.1", "5.1", "2.0"}
+
+	got, matched, mismatch := overlayAudioTrackNames(base, labels, bdLangs, bdCodecs, bdChannels)
+	if !mismatch || matched != 2 {
+		t.Fatalf("expected mismatch=true matched=2, got mismatch=%v matched=%d", mismatch, matched)
+	}
+	wantNames := []string{"Eng TrueHD 7.1", "Eng DD 2.0"}
+	gotNames := []string{got[0].Name, got[1].Name}
+	if !equalStringSlices(gotNames, wantNames) {
+		t.Fatalf("expected codec/channel tie-breaker to pick 2.0 over 5.1, got %+v want %+v", gotNames, wantNames)
+	}
+}
+
+func TestSourcesHandlerResolveUsesSourceLookupFastPath(t *testing.T) {
+	inputRoot := t.TempDir()
+	sourcePath := filepath.Join(inputRoot, "Movie", "bdmv")
+	if err := os.MkdirAll(filepath.Join(sourcePath, "playlist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourcePath, "playlist", "00800.mpls"), []byte("mpls"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewSourcesHandler(inputRoot, "/remux", lookupOnlySourceScanner{
+		entry: media.SourceEntry{ID: "Movie", Name: "Movie", Path: sourcePath, Type: media.SourceBDMV},
+	}, stubPlaylistInspector{
+		result: MakeMKVInspection{
+			PlaylistName: "00800.MPLS",
+			Audio:        []resolveTrack{{ID: "A1", Name: "English", Language: "eng", SourceIndex: 0}},
+		},
+	})
+
+	raw := "PLAYLIST REPORT:\nName: 00800.MPLS\nAUDIO:\nDolby TrueHD Audio  English  7.1 / English Main"
+	body, _ := json.Marshal(map[string]string{"sourceId": "Movie", "rawText": raw})
+	req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	h.Resolve(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected SourceLookup fast path + case-insensitive playlist to succeed, got %d: %s", w.Code, w.Body.String())
+	}
 }

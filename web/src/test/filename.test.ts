@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildFilenamePreview } from '../features/draft/filename';
+import { buildFilenamePreview, validateOutputFilename } from '../features/draft/filename';
 
 describe('buildFilenamePreview', () => {
   it('includes HDR and default audio', () => {
@@ -233,5 +233,17 @@ describe('buildFilenamePreview', () => {
       'Fallback'
     );
     expect(chineseNoRes).toBe('流浪地球.BluRay.Remux.HEVC.TrueHD.7.1.Atmos.mkv');
+  });
+});
+
+describe('validateOutputFilename', () => {
+  it('accepts valid .mkv filenames and rejects invalid characters or missing extensions', () => {
+    expect(validateOutputFilename('Nightcrawler - 2160p.BluRay.Remux.HEVC.mkv')).toBeNull();
+    expect(validateOutputFilename('   ')).toBe('empty');
+    expect(validateOutputFilename('Movie:Part1.mkv')).toBe('invalid_chars');
+    expect(validateOutputFilename('Movie*2.mkv')).toBe('invalid_chars');
+    expect(validateOutputFilename('Movie.')).toBe('invalid_chars');
+    expect(validateOutputFilename('Movie.mp4')).toBe('missing_extension');
+    expect(validateOutputFilename('.mkv')).toBe('missing_extension');
   });
 });

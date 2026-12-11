@@ -888,4 +888,31 @@ describe('App', () => {
     expect(summaryValues.some((node) => node.getAttribute('title') === '00800.MPLS')).toBe(true);
     expect(summaryValues.some((node) => node.getAttribute('title') === expectedDefaultFilename)).toBe(true);
   });
+
+  it('allows jumping to an active background job from the topbar when starting on scan without a local draft', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    installFetchMock({
+      authenticated: true,
+      currentJob: {
+        id: 'job-bg-1',
+        sourceName: 'Background Disc',
+        outputName: 'Background.mkv',
+        outputPath: '/remux/Background.mkv',
+        playlistName: '00800.MPLS',
+        createdAt: '2026-03-29T12:00:00Z',
+        status: 'running',
+        progressPercent: 55,
+      },
+      currentLog: '[2026-03-29T12:00:01Z] Progress: 55%',
+    });
+
+    render(<App />);
+
+    const viewJobBtn = await screen.findByRole('button', { name: /view active job/i });
+    fireEvent.click(viewJobBtn);
+
+    expect(await screen.findByText(/monitoring active background remux task/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /emergency stop remux/i })).toBeEnabled();
+    expect(screen.getByText('55%')).toBeInTheDocument();
+  });
 });
