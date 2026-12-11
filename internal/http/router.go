@@ -14,7 +14,6 @@ type Dependencies struct {
 	SourcesScan     http.HandlerFunc
 	SourcesList     http.HandlerFunc
 	SourcesResolve  http.HandlerFunc
-	BDInfoParse     http.HandlerFunc
 	DraftsPreview   http.HandlerFunc
 	JobsCreate      http.HandlerFunc
 	JobsCurrent     http.HandlerFunc
@@ -34,7 +33,6 @@ func NewRouter(deps Dependencies) http.Handler {
 		protected.Post("/api/sources/scan", deps.SourcesScan)
 		protected.Get("/api/sources", deps.SourcesList)
 		protected.Post("/api/sources/{id}/resolve", deps.SourcesResolve)
-		protected.Post("/api/bdinfo/parse", deps.BDInfoParse)
 		protected.Post("/api/drafts/preview-filename", deps.DraftsPreview)
 		protected.Post("/api/jobs", deps.JobsCreate)
 		protected.Get("/api/jobs/current", deps.JobsCurrent)

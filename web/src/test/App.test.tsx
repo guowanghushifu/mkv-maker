@@ -62,17 +62,14 @@ function installFetchMock(state: BackendState) {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    if (url.endsWith('/api/bdinfo/parse') && method === 'POST') {
-      return new Response(JSON.stringify(parsedBDInfo), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
     if (url.endsWith('/api/sources/disc-1/resolve') && method === 'POST') {
-      return new Response(JSON.stringify(draft), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return new Response(
+        JSON.stringify({ ...draft, playlistName: '00800.MPLS', bdinfo: parsedBDInfo }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
     }
     if (url.endsWith('/api/drafts/preview-filename') && method === 'POST') {
       return new Response(JSON.stringify({ filename: 'Nightcrawler - 2160p.mkv' }), {
@@ -240,6 +237,33 @@ describe('App', () => {
     expect(document.querySelector('.source-card-badge')?.textContent).toBe('ISO 文件');
   });
 
+  it('resolves bdinfo in a single resolve request without calling /api/bdinfo/parse', async () => {
+    const fetchMock = installFetchMock({ currentJob: null, currentLog: '' });
+    render(<App />);
+
+    await goToBDInfoStep();
+    fireEvent.change(screen.getByPlaceholderText(/paste full bdinfo text here/i), {
+      target: { value: 'PLAYLIST REPORT' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /parse bdinfo and continue/i }));
+
+    await screen.findByRole('heading', { name: /track editor/i });
+
+    const bdinfoParseCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).includes('/api/bdinfo/parse')
+    );
+    const resolveCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).endsWith('/api/sources/disc-1/resolve')
+    );
+    expect(bdinfoParseCalls).toHaveLength(0);
+    expect(resolveCalls).toHaveLength(1);
+    const [, init] = resolveCalls[0] as [RequestInfo | URL, RequestInit | undefined];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      sourceId: 'disc-1',
+      rawText: 'PLAYLIST REPORT',
+    });
+  });
+
   it('shows the backend parse error on the bdinfo page', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -259,7 +283,7 @@ describe('App', () => {
       }
       if (url.endsWith('/api/jobs/current') && method === 'GET') return new Response('', { status: 404 });
       if (url.endsWith('/api/jobs/current/log') && method === 'GET') return new Response('', { status: 404 });
-      if (url.endsWith('/api/bdinfo/parse') && method === 'POST') {
+      if (url.endsWith('/api/sources/disc-1/resolve') && method === 'POST') {
         return new Response('missing playlist name\n', {
           status: 400,
           headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -277,6 +301,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: /parse bdinfo and continue/i }));
 
     expect(await screen.findByText('missing playlist name')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/bdinfo/parse'))).toBe(false);
   });
 
   it('shows the backend resolve error on the bdinfo page', async () => {
@@ -298,12 +323,6 @@ describe('App', () => {
       }
       if (url.endsWith('/api/jobs/current') && method === 'GET') return new Response('', { status: 404 });
       if (url.endsWith('/api/jobs/current/log') && method === 'GET') return new Response('', { status: 404 });
-      if (url.endsWith('/api/bdinfo/parse') && method === 'POST') {
-        return new Response(JSON.stringify(parsedBDInfo), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
       if (url.endsWith('/api/sources/disc-1/resolve') && method === 'POST') {
         return new Response('playlist does not exist in selected source\n', {
           status: 400,
@@ -322,6 +341,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: /parse bdinfo and continue/i }));
 
     expect(await screen.findByText('playlist does not exist in selected source')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/bdinfo/parse'))).toBe(false);
   });
 
   it('defaults to Chinese and persists the selected locale', async () => {

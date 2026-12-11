@@ -13,6 +13,9 @@ type SubmitJobRequest = {
   outputFilename: string;
   outputPath: string;
 };
+type ResolveSourceResponse = Draft & {
+  bdinfo?: ParsedBDInfo;
+};
 const sanitizeCharsPattern = /[<>:"/\\|?*\x00-\x1f]/g;
 
 export class UnauthorizedError extends Error {
@@ -185,26 +188,30 @@ export function createApiClient(basePath = '/api') {
       return await requestJSON<SourceEntry[]>(`${basePath}/sources/scan`, { method: 'POST' }, token);
     },
 
-    async parseBDInfo(rawText: string, token?: string): Promise<ParsedBDInfo> {
-      return await requestJSON<ParsedBDInfo>(
-        `${basePath}/bdinfo/parse`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ rawText }),
-        },
-        token
-      );
-    },
-
-    async createDraft(source: SourceEntry, bdinfo: ParsedBDInfo, token?: string): Promise<Draft> {
-      return await requestJSON<Draft>(
+    async resolveSource(
+      source: SourceEntry,
+      rawText: string,
+      token?: string
+    ): Promise<{ draft: Draft; bdinfo: ParsedBDInfo }> {
+      const response = await requestJSON<ResolveSourceResponse>(
         `${basePath}/sources/${source.id}/resolve`,
         {
           method: 'POST',
-          body: JSON.stringify({ sourceId: source.id, bdinfo }),
+          body: JSON.stringify({ sourceId: source.id, rawText }),
         },
         token
       );
+      const { bdinfo, ...draft } = response;
+      return {
+        draft,
+        bdinfo: bdinfo ?? {
+          playlistName: draft.playlistName || '',
+          discTitle: draft.title,
+          audioLabels: [],
+          subtitleLabels: [],
+          rawText,
+        },
+      };
     },
 
     async previewFilename(draft: Draft, fallbackTitle: string, token?: string): Promise<string> {

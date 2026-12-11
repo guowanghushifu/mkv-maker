@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1044,4 +1045,161 @@ func equalStringSlices(left, right []string) bool {
 		}
 	}
 	return true
+}
+
+func captureStandardLogger(buf *bytes.Buffer) func() {
+	previousWriter := log.Writer()
+	previousFlags := log.Flags()
+	previousPrefix := log.Prefix()
+	log.SetOutput(buf)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	return func() {
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+		log.SetPrefix(previousPrefix)
+	}
+}
+
+func TestSourcesHandlerResolveSupportsTopLevelRawTextAndReturnsParsedBDInfo(t *testing.T) {
+	inputRoot := t.TempDir()
+	sourceID := "RawTextDisc"
+	sourcePath := filepath.Join(inputRoot, sourceID)
+	playlistPath := filepath.Join(sourcePath, "BDMV", "PLAYLIST", "00800.MPLS")
+	if err := os.MkdirAll(filepath.Dir(playlistPath), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	if err := os.WriteFile(playlistPath, buildTestMPLS([]string{"00005"}), 0o644); err != nil {
+		t.Fatalf("write file failed: %v", err)
+	}
+
+	h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+		items: []media.SourceEntry{{ID: sourceID, Name: sourceID, Path: sourcePath, Type: media.SourceBDMV}},
+	}, stubPlaylistInspector{
+		result: MakeMKVInspection{
+			TitleID:      0,
+			PlaylistName: "00800.MPLS",
+			Audio: []resolveTrack{
+				{ID: "A1", Name: "English Atmos", Language: "eng", CodecLabel: "TrueHD.7.1", Selected: true, Default: true, SourceIndex: 0},
+				{ID: "A2", Name: "Chinese DD", Language: "chi", Selected: true, Default: false, SourceIndex: 1},
+			},
+			Subtitles: []resolveTrack{
+				{ID: "S1", Name: "Chinese PGS", Language: "chi", Selected: true, Default: false, SourceIndex: 0},
+			},
+		},
+	})
+
+	rawBDInfo := "Disc Title: Nightcrawler\nPLAYLIST REPORT:\nName: 00800.MPLS\nLength: 1:57:49.645 (h:m:s.ms)\nVIDEO:\nMPEG-H HEVC Video       57999 kbps          2160p / 23.976 fps / 16:9 / Main 10 / HDR10 / BT.2020\nAUDIO:\nDolby TrueHD/Atmos Audio        English         3984 kbps       7.1 / 48 kHz / 3984 kbps / 24-bit\nDolby Digital Audio             Chinese         640 kbps        5.1 / 48 kHz / 640 kbps / 普通话\nSUBTITLES:\nChinese                         23.123 kbps     国配简体特效"
+	reqPayload, err := json.Marshal(map[string]string{
+		"sourceId": sourceID,
+		"rawText":  rawBDInfo,
+	})
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/sources/RawTextDisc/resolve", bytes.NewReader(reqPayload))
+	req.Header.Set("Content-Type", "application/json")
+	req = withRouteParam(req, "id", sourceID)
+	w := httptest.NewRecorder()
+	h.Resolve(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusOK, w.Code, w.Body.String())
+	}
+
+	var body struct {
+		Title string `json:"title"`
+		Audio []struct {
+			Name string `json:"name"`
+		} `json:"audio"`
+		Subtitles []struct {
+			Name string `json:"name"`
+		} `json:"subtitles"`
+		BDInfo struct {
+			PlaylistName   string   `json:"playlistName"`
+			DiscTitle      string   `json:"discTitle"`
+			Duration       string   `json:"duration"`
+			AudioLabels    []string `json:"audioLabels"`
+			SubtitleLabels []string `json:"subtitleLabels"`
+			RawText        string   `json:"rawText"`
+		} `json:"bdinfo"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if body.Title != "Nightcrawler" {
+		t.Fatalf("expected title Nightcrawler, got %q", body.Title)
+	}
+	if len(body.Audio) != 2 || body.Audio[1].Name != "普通话" {
+		t.Fatalf("expected BDInfo audio label overlay, got %+v", body.Audio)
+	}
+	if len(body.Subtitles) != 1 || body.Subtitles[0].Name != "国配简体特效" {
+		t.Fatalf("expected BDInfo subtitle label overlay, got %+v", body.Subtitles)
+	}
+	if body.BDInfo.PlaylistName != "00800.MPLS" || body.BDInfo.DiscTitle != "Nightcrawler" || body.BDInfo.Duration == "" {
+		t.Fatalf("expected parsed bdinfo metadata in response, got %+v", body.BDInfo)
+	}
+	if !equalStringSlices(body.BDInfo.AudioLabels, []string{"English Dolby TrueHD/Atmos Audio", "普通话"}) {
+		t.Fatalf("unexpected bdinfo audio labels: %+v", body.BDInfo.AudioLabels)
+	}
+	if !equalStringSlices(body.BDInfo.SubtitleLabels, []string{"国配简体特效"}) {
+		t.Fatalf("unexpected bdinfo subtitle labels: %+v", body.BDInfo.SubtitleLabels)
+	}
+	if body.BDInfo.RawText != rawBDInfo {
+		t.Fatalf("expected rawText to be preserved, got %q", body.BDInfo.RawText)
+	}
+}
+
+func TestSourcesHandlerResolveReturnsMissingPlaylistDetailFromRawText(t *testing.T) {
+	inputRoot := t.TempDir()
+	sourceID := "MissingPlaylistDisc"
+	sourcePath := filepath.Join(inputRoot, sourceID)
+	if err := os.MkdirAll(filepath.Join(sourcePath, "BDMV", "PLAYLIST"), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+
+	h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+		items: []media.SourceEntry{{ID: sourceID, Name: sourceID, Path: sourcePath, Type: media.SourceBDMV}},
+	}, stubPlaylistInspector{})
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/sources/MissingPlaylistDisc/resolve",
+		strings.NewReader(`{"sourceId":"MissingPlaylistDisc","rawText":"Disc Title: Test"}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	req = withRouteParam(req, "id", sourceID)
+	w := httptest.NewRecorder()
+	h.Resolve(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusBadRequest, w.Code, w.Body.String())
+	}
+	if body := w.Body.String(); !strings.Contains(body, "missing playlist name") {
+		t.Fatalf("expected response body to mention missing playlist name, got %q", body)
+	}
+}
+
+func TestSourcesHandlerResolveRejectsOversizedPayload(t *testing.T) {
+	inputRoot := t.TempDir()
+	sourceID := "OversizedDisc"
+	sourcePath := filepath.Join(inputRoot, sourceID)
+	if err := os.MkdirAll(filepath.Join(sourcePath, "BDMV", "PLAYLIST"), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+
+	h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+		items: []media.SourceEntry{{ID: sourceID, Name: sourceID, Path: sourcePath, Type: media.SourceBDMV}},
+	}, stubPlaylistInspector{})
+
+	oversized := `{"sourceId":"OversizedDisc","rawText":"` + strings.Repeat("A", 3<<20) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/sources/OversizedDisc/resolve", strings.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/json")
+	req = withRouteParam(req, "id", sourceID)
+	w := httptest.NewRecorder()
+	h.Resolve(w, req)
+
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d: %s", w.Code, w.Body.String())
+	}
 }

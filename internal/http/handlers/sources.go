@@ -48,6 +48,8 @@ type sourcesErrorDetail struct {
 
 type resolveSourceRequest struct {
 	SourceID string             `json:"sourceId"`
+	RawText  string             `json:"rawText"`
+	LogText  string             `json:"logText"`
 	BDInfo   resolveBDInfoInput `json:"bdinfo"`
 }
 
@@ -70,6 +72,7 @@ type resolveSourceResponse struct {
 	Audio          []resolveTrack          `json:"audio"`
 	Subtitles      []resolveTrack          `json:"subtitles"`
 	MakeMKV        remux.MakeMKVTitleCache `json:"makemkv"`
+	BDInfo         mediabdinfo.Parsed      `json:"bdinfo"`
 }
 
 type resolveVideo struct {
@@ -190,10 +193,18 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsed, err := mediabdinfo.Parse(req.BDInfo.RawText)
+	rawBDInfo := req.BDInfo.RawText
+	if strings.TrimSpace(rawBDInfo) == "" {
+		rawBDInfo = req.RawText
+	}
+	if strings.TrimSpace(rawBDInfo) == "" {
+		rawBDInfo = req.LogText
+	}
+
+	parsed, err := mediabdinfo.Parse(rawBDInfo)
 	if err != nil {
 		logResolveFailure(pathSourceID, req.BDInfo.PlaylistName, "bdinfo parse failed: %v", err)
-		http.Error(w, "invalid bdinfo payload: "+bdinfoParseErrorMessage(err), http.StatusBadRequest)
+		http.Error(w, bdinfoParseErrorMessage(err), http.StatusBadRequest)
 		return
 	}
 
@@ -271,6 +282,9 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 	audio := overlayResolveTrackNames(inspection.Audio, audioLabels)
 	subtitles := overlayResolveTrackNames(inspection.Subtitles, subtitleLabels)
 
+	resolvedBDInfo := parsed
+	resolvedBDInfo.PlaylistName = playlistName
+
 	response := resolveSourceResponse{
 		SourceID:       source.ID,
 		PlaylistName:   playlistName,
@@ -282,12 +296,24 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		Audio:          audio,
 		Subtitles:      subtitles,
 		MakeMKV:        buildRawResolveMakeMKVCache(inspection, playlistName),
+		BDInfo:         resolvedBDInfo,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		logResolveFailure(pathSourceID, playlistName, "failed to encode response: %v", err)
 		http.Error(w, "failed to encode response", http.StatusInternalServerError)
+	}
+}
+
+func bdinfoParseErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, mediabdinfo.ErrNoRecognizedFields):
+		return "no recognized bdinfo fields; please paste the full BDInfo output"
+	case errors.Is(err, mediabdinfo.ErrMissingPlaylist):
+		return "missing playlist name; please confirm the BDInfo text includes the playlist report"
+	default:
+		return err.Error()
 	}
 }
 

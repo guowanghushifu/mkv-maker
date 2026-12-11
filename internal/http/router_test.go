@@ -147,7 +147,6 @@ func testDependenciesWithAuthBypass(mutator func(*Dependencies)) Dependencies {
 		SourcesScan:     noop,
 		SourcesList:     noop,
 		SourcesResolve:  noop,
-		BDInfoParse:     noop,
 		DraftsPreview:   noop,
 		JobsCreate:      noop,
 		JobsCurrent:     noop,

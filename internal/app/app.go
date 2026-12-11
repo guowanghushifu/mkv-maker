@@ -58,7 +58,6 @@ func New(cfg config.Config) (*App, error) {
 		scanner,
 		playlistInspector,
 	)
-	bdinfoHandler := handlers.NewBDInfoHandler()
 	draftsHandler := handlers.NewDraftsHandler()
 	remuxManager := remux.NewManager()
 	remuxManager.SetMakeMKVExpireDate(makeMKVExpireDate)
@@ -72,7 +71,6 @@ func New(cfg config.Config) (*App, error) {
 		SourcesScan:     sourcesHandler.Scan,
 		SourcesList:     sourcesHandler.List,
 		SourcesResolve:  sourcesHandler.Resolve,
-		BDInfoParse:     bdinfoHandler.Parse,
 		DraftsPreview:   draftsHandler.PreviewFilename,
 		JobsCreate:      jobsHandler.Create,
 		JobsCurrent:     jobsHandler.Current,

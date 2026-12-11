@@ -281,8 +281,9 @@ export function useRemuxWorkflow() {
     setParsingBDInfo(true);
     setBdinfoError(null);
     try {
-      const parsed = await api.parseBDInfo(bdinfoText, token ?? undefined);
-      const nextDraft = normalizeDraft(await api.createDraft(selectedSource, parsed, token ?? undefined));
+      const resolved = await api.resolveSource(selectedSource, bdinfoText, token ?? undefined);
+      const nextDraft = normalizeDraft(resolved.draft);
+      const parsed = resolved.bdinfo;
       const localPreview = buildFilenamePreview(nextDraft, parsed.discTitle || selectedSource.name);
       setParsedBDInfo(parsed);
       setDraft(nextDraft);

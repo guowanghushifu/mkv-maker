@@ -151,8 +151,17 @@ describe('createApiClient bdinfo error handling', () => {
     vi.unstubAllGlobals();
   });
 
-  it('surfaces plain-text parse errors returned by the backend', async () => {
-    const fetchMock = vi.fn(async () => {
+  const sampleSource = {
+    id: 'disc-1',
+    name: 'Nightcrawler Disc',
+    path: '/bd_input/Nightcrawler/BDMV',
+    type: 'bdmv' as const,
+    size: 1,
+    modifiedAt: '2026-03-29T12:00:00Z',
+  };
+
+  it('surfaces plain-text parse errors returned by the resolve endpoint', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
       return new Response('missing playlist name\n', {
         status: 400,
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -161,11 +170,20 @@ describe('createApiClient bdinfo error handling', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createApiClient('/api');
-    await expect(client.parseBDInfo('bad payload', 'session')).rejects.toThrow('missing playlist name');
+    await expect(client.resolveSource(sampleSource, 'bad payload', 'session')).rejects.toThrow(
+      'missing playlist name'
+    );
   });
 
-  it('preserves sourceIndex and makemkv cache fields from resolve responses', async () => {
-    const fetchMock = vi.fn(async () => {
+  it('preserves sourceIndex, makemkv cache fields, and parsed bdinfo from resolve responses', async () => {
+    const parsedBdinfo = {
+      playlistName: '00800.MPLS',
+      discTitle: 'Nightcrawler',
+      audioLabels: ['English Atmos'],
+      subtitleLabels: ['English PGS'],
+      rawText: 'PLAYLIST REPORT',
+    };
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
       return new Response(
         JSON.stringify({
           sourceId: 'disc-1',
@@ -228,6 +246,7 @@ describe('createApiClient bdinfo error handling', () => {
               },
             ],
           },
+          bdinfo: parsedBdinfo,
         }),
         {
           status: 200,
@@ -238,25 +257,18 @@ describe('createApiClient bdinfo error handling', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createApiClient('/api');
-    await expect(
-      client.createDraft(
-        {
-          id: 'disc-1',
-          name: 'Nightcrawler Disc',
-          path: '/bd_input/Nightcrawler/BDMV',
-          type: 'bdmv',
-          size: 1,
-          modifiedAt: '2026-03-29T12:00:00Z',
-        },
-        {
-          playlistName: '00800.MPLS',
-          rawText: 'PLAYLIST REPORT',
-          audioLabels: [],
-          subtitleLabels: [],
-        },
-        'session'
-      )
-    ).resolves.toMatchObject({
+    const resolved = await client.resolveSource(sampleSource, 'PLAYLIST REPORT', 'session');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [requestUrl, requestInit] = fetchMock.mock.calls[0] as [RequestInfo | URL, RequestInit | undefined];
+    expect(String(requestUrl)).toBe('/api/sources/disc-1/resolve');
+    expect(requestInit?.method).toBe('POST');
+    expect(JSON.parse(String(requestInit?.body))).toEqual({
+      sourceId: 'disc-1',
+      rawText: 'PLAYLIST REPORT',
+    });
+
+    expect(resolved.draft).toMatchObject({
       audio: [{ id: 'A1', sourceIndex: 7 }],
       subtitles: [{ id: 'S1', sourceIndex: 12, forced: true }],
       makemkv: {
@@ -266,10 +278,12 @@ describe('createApiClient bdinfo error handling', () => {
         subtitles: [{ id: 'S1', sourceIndex: 12, forced: true }],
       },
     });
+    expect('bdinfo' in resolved.draft).toBe(false);
+    expect(resolved.bdinfo).toEqual(parsedBdinfo);
   });
 
   it('surfaces plain-text resolve errors returned by the backend', async () => {
-    const fetchMock = vi.fn(async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
       return new Response('playlist does not exist in selected source\n', {
         status: 400,
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -278,24 +292,8 @@ describe('createApiClient bdinfo error handling', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createApiClient('/api');
-    await expect(
-      client.createDraft(
-        {
-          id: 'disc-1',
-          name: 'Nightcrawler Disc',
-          path: '/bd_input/Nightcrawler/BDMV',
-          type: 'bdmv',
-          size: 1,
-          modifiedAt: '2026-03-29T12:00:00Z',
-        },
-        {
-          playlistName: '00800.MPLS',
-          rawText: 'PLAYLIST REPORT',
-          audioLabels: [],
-          subtitleLabels: [],
-        },
-        'session'
-      )
-    ).rejects.toThrow('playlist does not exist in selected source');
+    await expect(client.resolveSource(sampleSource, 'PLAYLIST REPORT', 'session')).rejects.toThrow(
+      'playlist does not exist in selected source'
+    );
   });
 });
