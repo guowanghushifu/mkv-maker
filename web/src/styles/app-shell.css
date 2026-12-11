@@ -604,8 +604,7 @@
   .admin-shell .source-grid-two-up,
   .admin-shell .review-summary-grid,
   .admin-shell .job-console-grid,
-  .admin-shell .bdinfo-layout,
-  .admin-shell .editor-overview-grid {
+  .admin-shell .bdinfo-layout {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -656,8 +655,7 @@
   .admin-shell .source-grid-two-up,
   .admin-shell .review-summary-grid,
   .admin-shell .job-console-grid,
-  .admin-shell .bdinfo-layout,
-  .admin-shell .editor-overview-grid {
+  .admin-shell .bdinfo-layout {
     grid-template-columns: 1fr;
   }
 

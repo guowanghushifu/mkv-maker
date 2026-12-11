@@ -85,6 +85,9 @@ type MessageSet = {
     titleHint: string;
     videoTrackNameLabel: string;
     videoSourceAttributes: string;
+    releaseGroupLabel: string;
+    releaseGroupPlaceholder: string;
+    releaseGroupHint: string;
     liveFilenamePreview: string;
     outputFilename: string;
     resetFilenameButton: string;
@@ -267,6 +270,9 @@ export const messages: Record<Locale, MessageSet> = {
       titleHint: '建议名称+年份，示例：Nightcrawler.2014',
       videoTrackNameLabel: '视频轨道名称',
       videoSourceAttributes: '视频源属性',
+      releaseGroupLabel: '发行组',
+      releaseGroupPlaceholder: '例如：CHD',
+      releaseGroupHint: '选填，填写后自动追加在文件名末尾，示例：-CHD',
       liveFilenamePreview: '实时文件名预览',
       outputFilename: '输出文件名',
       resetFilenameButton: '重置为预览',
@@ -447,6 +453,9 @@ export const messages: Record<Locale, MessageSet> = {
       titleHint: 'Recommended: name + year, example: Nightcrawler.2014',
       videoTrackNameLabel: 'Video track name',
       videoSourceAttributes: 'Video source attributes',
+      releaseGroupLabel: 'Release group',
+      releaseGroupPlaceholder: 'e.g. CHD',
+      releaseGroupHint: 'Optional; appended to the end of the filename, example: -CHD',
       liveFilenamePreview: 'Live filename preview',
       outputFilename: 'Output filename',
       resetFilenameButton: 'Reset to preview',

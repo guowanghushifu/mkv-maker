@@ -183,6 +183,50 @@ describe('TrackEditorPage', () => {
     ).not.toBeNull();
   });
 
+  it('renders the release group card to the right of video track name in both locales', () => {
+    const { container, rerender } = render(
+      <TrackEditorPage locale="en" draft={createDraft()} onChange={vi.fn()} />
+    );
+
+    const rowEn = container.querySelector('.editor-overview-row');
+    expect(rowEn).not.toBeNull();
+    const cardsEn = Array.from(rowEn!.querySelectorAll('.editor-overview-card'));
+    expect(cardsEn).toHaveLength(3);
+    expect(cardsEn.map((card) => card.querySelector('label')?.textContent)).toEqual([
+      'Title',
+      'Video track name',
+      'Release group',
+    ]);
+    expect(screen.getByLabelText(/release group/i).closest('.editor-field-full')).not.toBeNull();
+
+    rerender(<TrackEditorPage locale="zh" draft={createDraft()} onChange={vi.fn()} />);
+
+    const rowZh = container.querySelector('.editor-overview-row');
+    expect(rowZh).not.toBeNull();
+    const cardsZh = Array.from(rowZh!.querySelectorAll('.editor-overview-card'));
+    expect(cardsZh).toHaveLength(3);
+    expect(cardsZh.map((card) => card.querySelector('label')?.textContent)).toEqual([
+      '标题',
+      '视频轨道名称',
+      '发行组',
+    ]);
+    expect(screen.getByLabelText(/发行组/i)).toBeInTheDocument();
+  });
+
+  it('updates draft releaseGroup when release group input changes', () => {
+    const onChange = vi.fn();
+    render(<TrackEditorPage locale="en" draft={createDraft()} onChange={onChange} />);
+
+    fireEvent.change(screen.getByLabelText(/release group/i), { target: { value: 'CHD' } });
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        releaseGroup: 'CHD',
+      })
+    );
+  });
+
   it('renders include and default controls as switches', () => {
     render(<TrackEditorPage locale="en" draft={createDraft()} onChange={vi.fn()} />);
 

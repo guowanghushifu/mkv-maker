@@ -50,6 +50,7 @@ export type DraftTrack = {
 
 export type Draft = {
   title?: string;
+  releaseGroup?: string;
   sourceId?: string;
   playlistName?: string;
   outputDir?: string;

@@ -88,6 +88,10 @@ export function TrackEditorPage({
     onChange({ ...draft, title });
   };
 
+  const updateReleaseGroup = (releaseGroup: string) => {
+    onChange({ ...draft, releaseGroup });
+  };
+
   const updateAudio = (audio: DraftTrack[]) => {
     onChange({ ...draft, audio });
   };
@@ -349,7 +353,7 @@ export function TrackEditorPage({
       ) : null}
 
       <div className="editor-overview-grid">
-        <div className="editor-overview-pair">
+        <div className="editor-overview-row">
           <article className="editor-overview-card editor-section-card">
             <div className="stack editor-field-full">
               <label htmlFor="draft-title">{text.editor.titleLabel}</label>
@@ -376,6 +380,20 @@ export function TrackEditorPage({
             <p className="editor-meta-line">
               {text.editor.videoSourceAttributes}: {formatVideoSourceAttributes(draft.video)}
             </p>
+          </article>
+
+          <article className="editor-overview-card editor-section-card">
+            <div className="stack editor-field-full">
+              <label htmlFor="release-group">{text.editor.releaseGroupLabel}</label>
+              <input
+                id="release-group"
+                type="text"
+                placeholder={text.editor.releaseGroupPlaceholder}
+                value={draft.releaseGroup || ''}
+                onChange={(event) => updateReleaseGroup(event.target.value)}
+              />
+              <p className="editor-meta-line">{text.editor.releaseGroupHint}</p>
+            </div>
           </article>
         </div>
 

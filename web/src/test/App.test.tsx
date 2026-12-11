@@ -313,6 +313,41 @@ describe('App', () => {
     ).toBe(false);
   });
 
+  it('appends and removes release group in live filename preview and output filename without HTTP calls', async () => {
+    const fetchMock = installFetchMock({ currentJob: null, currentLog: '' });
+    render(<App />);
+
+    await goToBDInfoStep();
+    fireEvent.change(screen.getByPlaceholderText(/paste full bdinfo text here/i), {
+      target: { value: 'PLAYLIST REPORT' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /parse bdinfo and continue/i }));
+    await screen.findByRole('heading', { name: /track editor/i });
+
+    const callsBeforeEdit = fetchMock.mock.calls.length;
+    const releaseGroupInput = screen.getByLabelText(/release group/i);
+
+    fireEvent.change(releaseGroupInput, { target: { value: 'CHD' } });
+
+    expect(
+      screen.getAllByText('Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio-CHD.mkv').length
+    ).toBeGreaterThan(0);
+    expect(screen.getByLabelText(/output filename/i)).toHaveValue(
+      'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio-CHD.mkv'
+    );
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeEdit);
+
+    fireEvent.change(releaseGroupInput, { target: { value: '' } });
+
+    expect(
+      screen.getAllByText('Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio.mkv').length
+    ).toBeGreaterThan(0);
+    expect(screen.getByLabelText(/output filename/i)).toHaveValue(
+      'Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio.mkv'
+    );
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeEdit);
+  });
+
   it('shows the backend JSON parse error on the bdinfo page', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const pathname = new URL(String(input), 'http://localhost').pathname;

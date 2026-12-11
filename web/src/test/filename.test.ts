@@ -282,6 +282,97 @@ describe('buildFilenamePreview', () => {
     );
     expect(chineseNoRes).toBe('流浪地球.BluRay.Remux.HEVC.TrueHD.7.1.Atmos.mkv');
   });
+
+  it('appends release group suffix before .mkv when provided', () => {
+    const filename = buildFilenamePreview(
+      {
+        title: 'Spider-Man.Brand.New.Day.2026',
+        releaseGroup: 'CHD',
+        video: {
+          name: 'Main Video',
+          codec: 'HEVC',
+          resolution: '2160p',
+          hdrType: 'DV.HDR',
+        },
+        audio: [
+          {
+            id: 'A1',
+            sourceIndex: 0,
+            name: 'English',
+            language: 'eng',
+            codecLabel: 'TrueHD.Atmos.7.1',
+            selected: true,
+            default: true,
+          },
+        ],
+        subtitles: [],
+      },
+      'Fallback'
+    );
+
+    expect(filename).toBe(
+      'Spider-Man.Brand.New.Day.2026 - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.Atmos.7.1-CHD.mkv'
+    );
+  });
+
+  it.each([undefined, '', '   ', '---', '/:*?'])(
+    'omits release group suffix when releaseGroup is %j',
+    (releaseGroup) => {
+      const filename = buildFilenamePreview(
+        {
+          title: 'Nightcrawler',
+          releaseGroup,
+          video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'HDR' },
+          audio: [
+            {
+              id: 'A1',
+              sourceIndex: 0,
+              name: 'English',
+              language: 'eng',
+              codecLabel: 'TrueHD.7.1.Atmos',
+              selected: true,
+              default: true,
+            },
+          ],
+          subtitles: [],
+        },
+        'Nightcrawler'
+      );
+
+      expect(filename).toBe('Nightcrawler - 2160p.BluRay.Remux.HDR.HEVC.TrueHD.7.1.Atmos.mkv');
+    }
+  );
+
+  it.each([
+    { input: '  CHD  ', expectedSuffix: '-CHD.mkv' },
+    { input: '-CHD', expectedSuffix: '-CHD.mkv' },
+    { input: 'D-Z0N3', expectedSuffix: '-D-Z0N3.mkv' },
+    { input: 'user@CHDBits', expectedSuffix: '-user@CHDBits.mkv' },
+    { input: 'CHD/Team:1.', expectedSuffix: '-CHDTeam1.mkv' },
+  ])('sanitizes release group %j to end with $expectedSuffix', ({ input, expectedSuffix }) => {
+    const filename = buildFilenamePreview(
+      {
+        title: 'Nightcrawler',
+        releaseGroup: input,
+        video: { name: 'Main Video', codec: 'HEVC', resolution: '2160p', hdrType: 'HDR' },
+        audio: [
+          {
+            id: 'A1',
+            sourceIndex: 0,
+            name: 'English',
+            language: 'eng',
+            codecLabel: 'TrueHD.7.1.Atmos',
+            selected: true,
+            default: true,
+          },
+        ],
+        subtitles: [],
+      },
+      'Nightcrawler'
+    );
+
+    expect(filename).toBe(`Nightcrawler - 2160p.BluRay.Remux.HDR.HEVC.TrueHD.7.1.Atmos${expectedSuffix}`);
+  });
 });
 
 describe('validateOutputFilename', () => {

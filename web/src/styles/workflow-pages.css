@@ -627,14 +627,16 @@ textarea:focus {
   margin-bottom: 0.8rem;
 }
 
-.editor-overview-pair {
+.editor-overview-row {
+  grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.65rem;
 }
 
 .editor-overview-card {
   display: grid;
+  align-content: start;
   gap: 0.6rem;
 }
 
@@ -661,7 +663,7 @@ textarea:focus {
 }
 
 @media (max-width: 780px) {
-  .editor-overview-pair {
+  .editor-overview-row {
     grid-template-columns: 1fr;
   }
 }

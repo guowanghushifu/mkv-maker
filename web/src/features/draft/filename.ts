@@ -11,21 +11,34 @@ function defaultSelectedAudio(draft: Draft): DraftTrack | undefined {
   );
 }
 
-function sanitizeFilename(value: string): string {
+type SanitizeOptions = {
+  allowAt?: boolean;
+  mapUnderscoreToDot?: boolean;
+  onlyCollapseDot?: boolean;
+  trimPattern: RegExp;
+};
+
+function sanitizeSegment(value: string, options: SanitizeOptions): string {
   let out = '';
   let lastDot = false;
   let lastSpace = false;
 
   for (const ch of value) {
-    if (letterOrDigitPattern.test(ch) || ch === '(' || ch === ')') {
+    if (
+      letterOrDigitPattern.test(ch) ||
+      ch === '(' ||
+      ch === ')' ||
+      (options.allowAt && ch === '@')
+    ) {
       out += ch;
       lastDot = false;
       lastSpace = false;
       continue;
     }
     if (ch === '.' || ch === '+' || ch === '-' || ch === '_') {
-      const mapped = ch === '_' ? '.' : ch;
-      if (!lastDot && out.length > 0) {
+      const mapped = options.mapUnderscoreToDot && ch === '_' ? '.' : ch;
+      const blockedByDot = options.onlyCollapseDot ? mapped === '.' && lastDot : lastDot;
+      if (!blockedByDot && out.length > 0) {
         out += mapped;
         lastDot = mapped === '.';
         lastSpace = false;
@@ -41,7 +54,22 @@ function sanitizeFilename(value: string): string {
     }
   }
 
-  return out.replace(/^[ .]+|[ .]+$/g, '');
+  return out.replace(options.trimPattern, '');
+}
+
+function sanitizeFilename(value: string): string {
+  return sanitizeSegment(value, {
+    mapUnderscoreToDot: true,
+    trimPattern: /^[ .]+|[ .]+$/g,
+  });
+}
+
+function sanitizeReleaseGroup(value: string): string {
+  return sanitizeSegment(value, {
+    allowAt: true,
+    onlyCollapseDot: true,
+    trimPattern: /^[ .-]+|[ .-]+$/g,
+  });
 }
 
 function buildHDRLabel(hdrType: string | undefined, dvMergeEnabled: boolean | undefined): string {
@@ -67,7 +95,9 @@ export function buildFilenamePreview(draft: Draft, fallbackTitle: string): strin
   const parts = [left, 'BluRay', 'Remux', hdrLabel, videoCodec, audioLabel].filter(
     (part) => part.trim().length > 0
   );
-  return `${sanitizeFilename(parts.join('.'))}.mkv`;
+  const base = sanitizeFilename(parts.join('.'));
+  const releaseGroup = sanitizeReleaseGroup(draft.releaseGroup || '');
+  return `${releaseGroup ? `${base}-${releaseGroup}` : base}.mkv`;
 }
 
 export type FilenameValidationError = 'empty' | 'missing_extension' | 'invalid_chars';
