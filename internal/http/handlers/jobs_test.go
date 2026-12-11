@@ -91,7 +91,7 @@ func TestJobsHandlerCreateReturnsAcceptedTaskForBDMV(t *testing.T) {
 		"playlistName":"00800.MPLS",
 		"outputFilename":"Nightcrawler - 2160p.mkv",
 		"title":"Nightcrawler",
-		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p","hdrType":"DV.HDR"},
+		"video":{"name":"HEVC / 2160p / DV.HDR (P7 FEL)","codec":"HEVC","resolution":"2160p","hdrType":"DV.HDR","dvProfile":"P7 FEL"},
 		"audio":[{"id":"A1","sourceIndex":0,"name":"English Atmos","language":"eng","codecLabel":"TrueHD.7.1","default":true,"selected":true}],
 		"subtitles":[{"id":"S1","sourceIndex":1,"name":"Chinese","language":"chi","default":true,"selected":true,"forced":true}]
 	}`
@@ -129,6 +129,9 @@ func TestJobsHandlerCreateReturnsAcceptedTaskForBDMV(t *testing.T) {
 	}
 	if manager.startReq.Draft.MakeMKVSourcePath != sourcePath {
 		t.Fatalf("expected Draft.MakeMKVSourcePath %q, got %q", sourcePath, manager.startReq.Draft.MakeMKVSourcePath)
+	}
+	if manager.startReq.Draft.Video.Name != "HEVC / 2160p / DV.HDR (P7 FEL)" || manager.startReq.Draft.Video.DVProfile != "P7 FEL" {
+		t.Fatalf("unexpected draft video: %+v", manager.startReq.Draft.Video)
 	}
 	if len(manager.startReq.Draft.Audio) != 1 || manager.startReq.Draft.Audio[0].SourceIndex != 0 {
 		t.Fatalf("unexpected draft audio: %+v", manager.startReq.Draft.Audio)

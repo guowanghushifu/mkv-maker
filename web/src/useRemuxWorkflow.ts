@@ -3,6 +3,7 @@ import { ApiError, UnauthorizedError, createApiClient } from './api/client';
 import type { CurrentJobSnapshot, Draft, Job, ParsedBDInfo, ResolveWarning, SourceEntry } from './api/types';
 import type { WorkflowStep } from './components/Layout';
 import { buildFilenamePreview, validateOutputFilename } from './features/draft/filename';
+import { formatVideoSourceAttributes } from './features/draft/videoAttributes';
 import {
   getMessages,
   loadStoredLocale,
@@ -443,6 +444,12 @@ export function useRemuxWorkflow() {
     try {
       const resolved = await api.resolveSource(selectedSource.id, bdinfoText);
       const nextDraft = normalizeDraft(resolved.draft, sessionOutputDir);
+      if (!nextDraft.video.name?.trim()) {
+        nextDraft.video = {
+          ...nextDraft.video,
+          name: formatVideoSourceAttributes(nextDraft.video) || 'Main Video',
+        };
+      }
       const parsed = resolved.bdinfo;
       setParsedBDInfo(parsed);
       setResolveWarnings(resolved.warnings ?? []);

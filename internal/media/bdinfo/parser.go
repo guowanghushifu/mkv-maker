@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/guowanghushifu/mkv-maker/internal/media"
 )
 
 var ErrNoRecognizedFields = errors.New("no recognized bdinfo fields")
@@ -31,6 +33,7 @@ type Video struct {
 	Codec      string `json:"codec"`
 	Resolution string `json:"resolution"`
 	HDRType    string `json:"hdrType,omitempty"`
+	DVProfile  string `json:"dvProfile,omitempty"`
 }
 
 type section int
@@ -735,15 +738,21 @@ func buildVideo(rows []videoRow) (Video, bool) {
 		combined.WriteString(row.Codec)
 		combined.WriteByte(' ')
 		combined.WriteString(row.Description)
-		upperRow := strings.ToUpper(row.Description + " " + row.Codec)
-		if strings.Contains(upperRow, "DOLBY VISION") {
+		rowText := row.Description + " " + row.Codec
+		if media.HasDolbyVisionSignal(rowText) {
 			dvDetected = true
+			if video.DVProfile == "" {
+				video.DVProfile = media.ParseDolbyVisionProfile(rowText)
+			}
 		}
 		if video.Resolution == "" {
 			video.Resolution = extractResolution(row.Description)
 		}
 	}
 	video.HDRType = inferHDRType(combined.String(), dvDetected)
+	if formatted := media.FormatVideoSourceAttributes(video.Codec, video.Resolution, video.HDRType, video.DVProfile); formatted != "" {
+		video.Name = formatted
+	}
 	return video, dvDetected
 }
 

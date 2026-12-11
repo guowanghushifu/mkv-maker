@@ -70,6 +70,7 @@ type resolveVideo struct {
 	Codec      string `json:"codec"`
 	Resolution string `json:"resolution"`
 	HDRType    string `json:"hdrType,omitempty"`
+	DVProfile  string `json:"dvProfile,omitempty"`
 }
 
 type resolveTrack struct {
@@ -214,9 +215,8 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	video := resolveVideo{
-		Name:       "Main Video",
-		Codec:      fallbackString(parsed.Video.Codec, "HEVC"),
-		Resolution: fallbackString(parsed.Video.Resolution, "2160p"),
+		Codec:      firstNonEmpty(parsed.Video.Codec, canonicalVideoCodec(inspection.Video.Codec), inspection.Video.Codec, "HEVC"),
+		Resolution: firstNonEmpty(parsed.Video.Resolution, normalizeInspectedResolution(inspection.Video.Resolution), "2160p"),
 		HDRType:    parsed.Video.HDRType,
 	}
 	title := firstNonEmpty(parsed.DiscTitle, source.Name)
@@ -259,9 +259,10 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	hasInspectedVideo := inspection.Video.Codec != "" || inspection.Video.Resolution != "" || inspection.Video.DolbyVision
-	if hasInspectedVideo && inspection.Video.DolbyVision != bdHasDV {
-		if inspection.Video.DolbyVision && !bdHasDV {
+	mkHasDV := inspection.Video.DolbyVision || strings.TrimSpace(inspection.Video.DVProfile) != ""
+	hasInspectedVideo := inspection.Video.Codec != "" || inspection.Video.Resolution != "" || mkHasDV
+	if hasInspectedVideo && mkHasDV != bdHasDV {
+		if mkHasDV && !bdHasDV {
 			dvMergeEnabled = true
 			if strings.TrimSpace(video.HDRType) == "" {
 				video.HDRType = "DV.HDR"
@@ -281,6 +282,15 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	if mkProfile := strings.TrimSpace(inspection.Video.DVProfile); mkProfile != "" {
+		video.DVProfile = mkProfile
+	} else if !hasInspectedVideo || mkHasDV {
+		video.DVProfile = strings.TrimSpace(parsed.Video.DVProfile)
+	}
+	video.Name = fallbackString(
+		media.FormatVideoSourceAttributes(video.Codec, video.Resolution, video.HDRType, video.DVProfile),
+		"Main Video",
+	)
 
 	audio, audioMatched, audioMismatch := overlayAudioTrackNames(inspection.Audio, parsed.AudioLabels, parsed.AudioLanguages, parsed.AudioCodecs, parsed.AudioChannels)
 	if audioMismatch {
@@ -327,6 +337,8 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 	resolvedBDInfo.PlaylistName = playlistName
 	resolvedBDInfo.DVMergeEnabled = dvMergeEnabled
 	resolvedBDInfo.Video.HDRType = video.HDRType
+	resolvedBDInfo.Video.DVProfile = video.DVProfile
+	resolvedBDInfo.Video.Name = video.Name
 
 	response := resolveSourceResponse{
 		Draft: resolveDraft{
@@ -886,9 +898,24 @@ func sliceAt(items []string, idx int) string {
 }
 
 var (
-	resolutionWxHPattern    = regexp.MustCompile(`(?i)\d+\s*[x×]\s*(\d+)`)
-	resolutionHeightPattern = regexp.MustCompile(`(?i)(\d{3,4})\s*[pi]?`)
+	resolutionWxHPattern      = regexp.MustCompile(`(?i)\d+\s*[x×]\s*(\d+)`)
+	resolutionHeightPattern   = regexp.MustCompile(`(?i)(\d{3,4})\s*[pi]?`)
+	exactResolutionTagPattern = regexp.MustCompile(`(?i)^\d{3,4}[pi]$`)
 )
+
+func normalizeInspectedResolution(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+	if exactResolutionTagPattern.MatchString(trimmed) {
+		return strings.ToLower(trimmed)
+	}
+	if height := extractResolutionHeight(trimmed); height > 0 {
+		return strconv.Itoa(height) + "p"
+	}
+	return ""
+}
 
 func extractResolutionHeight(value string) int {
 	trimmed := strings.TrimSpace(value)

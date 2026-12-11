@@ -5,6 +5,7 @@ import { Button } from '../../components/Button';
 import { Switch } from '../../components/Switch';
 import { formatResolveWarning, getMessages, type Locale } from '../../i18n';
 import { validateOutputFilename } from './filename';
+import { formatVideoSourceAttributes } from './videoAttributes';
 import {
   applyRecommendedTrackSelection,
   moveTrackRow,
@@ -373,8 +374,7 @@ export function TrackEditorPage({
               />
             </div>
             <p className="editor-meta-line">
-              {text.editor.videoSourceAttributes}: {draft.video.codec} / {draft.video.resolution}
-              {draft.video.hdrType ? ` / ${draft.video.hdrType}` : ''}
+              {text.editor.videoSourceAttributes}: {formatVideoSourceAttributes(draft.video)}
             </p>
           </article>
         </div>

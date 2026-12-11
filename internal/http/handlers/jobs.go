@@ -43,6 +43,7 @@ type jobVideoRequest struct {
 	Resolution string `json:"resolution"`
 	Codec      string `json:"codec"`
 	HDRType    string `json:"hdrType,omitempty"`
+	DVProfile  string `json:"dvProfile,omitempty"`
 }
 
 type jobTrackInput struct {
@@ -229,6 +230,7 @@ func (h *JobsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			Resolution: req.Video.Resolution,
 			Codec:      req.Video.Codec,
 			HDRType:    req.Video.HDRType,
+			DVProfile:  req.Video.DVProfile,
 		},
 		Audio:     audioTracks,
 		Subtitles: subtitleTracks,

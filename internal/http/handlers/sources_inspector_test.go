@@ -211,6 +211,47 @@ type helperItem struct {
 }
 
 func buildHelperTitles(scenario string) []helperItem {
+	if scenario == "dv_p7_fel" || scenario == "dv_p7_mel" {
+		codecLong := "MpegH HEVC Main10@L5.1 (dvhe.07.06 BL+FEL+RPU)"
+		if scenario == "dv_p7_mel" {
+			codecLong = "MpegH HEVC Main10@L5.1 (dvhe.07.06 BL+MEL+RPU)"
+		}
+		return []helperItem{
+			{
+				Handle:   0x1000,
+				CodeType: 6200,
+				Attrs: map[uint32]string{
+					guiserver.AttrSourceFileName: "00801.mpls",
+				},
+				Tracks: []helperItem{
+					{
+						Handle:   0x2000,
+						CodeType: 6201,
+						Attrs: map[uint32]string{
+							guiserver.AttrCodecId:    "V_MPEGH/ISO/HEVC",
+							guiserver.AttrCodecShort: "MpegH",
+							guiserver.AttrCodecLong:  codecLong,
+							guiserver.AttrVideoSize:  "3840x2160",
+						},
+					},
+					{
+						Handle:   0x2001,
+						CodeType: 6202,
+						Attrs: map[uint32]string{
+							guiserver.AttrLangCode:               "eng",
+							guiserver.AttrLangName:               "English",
+							guiserver.AttrCodecId:                "A_TRUEHD",
+							guiserver.AttrCodecShort:             "TrueHD",
+							guiserver.AttrAudioChannelsCount:     "8",
+							guiserver.AttrAudioChannelLayoutName: "7.1",
+							guiserver.AttrTreeInfo:               "TrueHD Surround 7.1 English",
+						},
+					},
+				},
+			},
+		}
+	}
+
 	if scenario == "no_usable_tracks" {
 		return []helperItem{
 			{
@@ -904,4 +945,38 @@ func TestMakeMKVPlaylistInspectorErrors(t *testing.T) {
 			t.Fatalf("expected DateOverride rollback + restore on OpenFile error, got %d calls", len(calls))
 		}
 	})
+}
+
+func TestMakeMKVPlaylistInspectorExtractsDolbyVisionProfileLayers(t *testing.T) {
+	cases := []struct {
+		name        string
+		scenario    string
+		wantProfile string
+	}{
+		{name: "P7 FEL", scenario: "dv_p7_fel", wantProfile: "P7 FEL"},
+		{name: "P7 MEL", scenario: "dv_p7_mel", wantProfile: "P7 MEL"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			discRoot := filepath.Join(root, "Disc")
+			createTestBDMVDisc(t, discRoot)
+
+			t.Setenv(envWantInspectorGuiserverHelper, "1")
+			t.Setenv(envInspectorHelperScenario, tc.scenario)
+
+			inspector := MakeMKVPlaylistInspector{Binary: os.Args[0]}
+			inspection, err := inspector.Inspect(context.Background(), discRoot, "00801.MPLS")
+			if err != nil {
+				t.Fatalf("Inspect returned error: %v", err)
+			}
+			if !inspection.Video.DolbyVision || inspection.Video.DVProfile != tc.wantProfile {
+				t.Fatalf("Video = %+v, want DolbyVision=true DVProfile=%q", inspection.Video, tc.wantProfile)
+			}
+			if inspection.Video.Codec != "HEVC" || inspection.Video.Resolution != "2160p" {
+				t.Fatalf("unexpected Video Codec/Resolution: %+v", inspection.Video)
+			}
+		})
+	}
 }

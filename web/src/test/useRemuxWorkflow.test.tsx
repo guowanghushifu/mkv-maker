@@ -2058,4 +2058,101 @@ describe('useRemuxWorkflow', () => {
     expect(result.current.filenameEdited).toBe(false);
     expect(result.current.outputFilename).toBe(result.current.filenamePreview);
   });
+
+  it('defaults empty video.name from formatted attributes on resolve, preserves server video.name, and allows clearing via updateDraft', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'bdinfo',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo: null,
+        draft: null,
+        filenamePreview: '',
+        outputFilename: '',
+        filenameEdited: false,
+      })
+    );
+
+    let resolveCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname;
+        const method = init?.method || 'GET';
+        if (pathname === '/api/session' && method === 'GET') {
+          return jsonResponse({ authenticated: true, outputDir: '/remux' });
+        }
+        if (pathname === '/api/jobs/current' && method === 'GET') {
+          return snapshotResponse(null);
+        }
+        if (pathname === '/api/sources/resolve' && method === 'POST') {
+          resolveCount += 1;
+          if (resolveCount === 1) {
+            return jsonResponse({
+              draft: {
+                ...draft,
+                sourceId: source.id,
+                playlistName: '00800.MPLS',
+                video: {
+                  name: '',
+                  codec: 'HEVC',
+                  resolution: '2160p',
+                  hdrType: 'DV.HDR',
+                  dvProfile: 'P7 MEL',
+                },
+              },
+              bdinfo: parsedBDInfo,
+            });
+          }
+          return jsonResponse({
+            draft: {
+              ...draft,
+              sourceId: source.id,
+              playlistName: '00800.MPLS',
+              video: {
+                name: 'HEVC / 2160p / DV.HDR (P7 FEL)',
+                codec: 'HEVC',
+                resolution: '2160p',
+                hdrType: 'DV.HDR',
+                dvProfile: 'P7 FEL',
+              },
+            },
+            bdinfo: parsedBDInfo,
+          });
+        }
+        return new Response('', { status: 500 });
+      })
+    );
+
+    const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
+
+    await act(async () => {
+      await result.current.handleParseBDInfo();
+    });
+    expect(result.current.step).toBe('editor');
+    expect(result.current.draft?.video.name).toBe('HEVC / 2160p / DV.HDR (P7 MEL)');
+
+    await act(async () => {
+      await result.current.handleParseBDInfo();
+    });
+    expect(result.current.draft?.video.name).toBe('HEVC / 2160p / DV.HDR (P7 FEL)');
+
+    act(() => {
+      if (!result.current.draft) {
+        return;
+      }
+      result.current.updateDraft({
+        ...result.current.draft,
+        video: {
+          ...result.current.draft.video,
+          name: '',
+        },
+      });
+    });
+    expect(result.current.draft?.video.name).toBe('');
+  });
 });

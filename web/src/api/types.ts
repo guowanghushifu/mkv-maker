@@ -34,6 +34,7 @@ export type DraftVideo = {
   codec: string;
   resolution: string;
   hdrType?: string;
+  dvProfile?: string;
 };
 
 export type DraftTrack = {

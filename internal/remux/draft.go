@@ -16,6 +16,7 @@ type VideoTrack struct {
 	Resolution string `json:"resolution"`
 	Codec      string `json:"codec"`
 	HDRType    string `json:"hdrType,omitempty"`
+	DVProfile  string `json:"dvProfile,omitempty"`
 }
 
 type AudioTrack struct {

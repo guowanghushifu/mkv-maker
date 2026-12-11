@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/guowanghushifu/mkv-maker/internal/media"
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
 )
 
@@ -96,6 +97,7 @@ type VisibleVideo struct {
 	Codec       string `json:"codec"`
 	Resolution  string `json:"resolution"`
 	DolbyVision bool   `json:"dolbyVision"`
+	DVProfile   string `json:"dvProfile,omitempty"`
 }
 
 // TrackExportSpec defines the desired selection and metadata for one audio or subtitle track.
@@ -524,16 +526,18 @@ func CollectVisibleVideo(title Title) VisibleVideo {
 		return VisibleVideo{}
 	}
 
-	combined := strings.ToLower(strings.Join([]string{
+	combined := strings.Join([]string{
 		videoTrack.CodecID,
 		videoTrack.CodecShort,
 		videoTrack.CodecLong,
 		videoTrack.TreeInfo,
-	}, " "))
+	}, " ")
 
-	dv := strings.Contains(combined, "dvhe.") ||
-		strings.Contains(combined, "dvh1.") ||
-		strings.Contains(combined, "dolby vision")
+	dv := media.HasDolbyVisionSignal(combined)
+	dvProfile := ""
+	if dv {
+		dvProfile = media.ParseDolbyVisionProfile(combined)
+	}
 
 	name := strings.TrimSpace(videoTrack.Name)
 	if name == "" {
@@ -545,6 +549,7 @@ func CollectVisibleVideo(title Title) VisibleVideo {
 		Codec:       normalizeMakeMKVVideoCodec(videoTrack),
 		Resolution:  parseMakeMKVVideoResolution(videoTrack.VideoSize),
 		DolbyVision: dv,
+		DVProfile:   dvProfile,
 	}
 }
 

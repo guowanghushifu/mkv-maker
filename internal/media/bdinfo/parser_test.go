@@ -451,3 +451,100 @@ Presentation Graphics           Chinese         21.000 kbps     CHT`
 	}
 }
 
+func TestParseExtractsDVProfileAndFormattedVideoName(t *testing.T) {
+	cases := []struct {
+		name        string
+		raw         string
+		wantProfile string
+		wantName    string
+		wantHDR     string
+	}{
+		{
+			name: "Dolby Vision FEL",
+			raw: `PLAYLIST REPORT:
+Name: 00800.MPLS
+
+VIDEO:
+Codec                   Bitrate             Description
+-----                   -------             -----------
+MPEG-H HEVC Video       44336 kbps          2160p / 23.976 fps / 16:9 / Main 10 @ Level 5.1 @ High / 4:2:0 / 10 bits / 1000nits / HDR10 / BT.2020
+* MPEG-H HEVC Video     4970 kbps (10.08%)  1080p / 23.976 fps / 16:9 / Main 10 @ Level 5.1 @ High / 4:2:0 / 10 bits / 1000nits / Dolby Vision FEL / BT.2020`,
+			wantProfile: "P7 FEL",
+			wantName:    "HEVC / 2160p / DV.HDR (P7 FEL)",
+			wantHDR:     "DV.HDR",
+		},
+		{
+			name: "Dolby Vision MEL",
+			raw: `PLAYLIST REPORT:
+Name: 00800.MPLS
+
+VIDEO:
+Codec                   Bitrate             Description
+-----                   -------             -----------
+MPEG-H HEVC Video       50000 kbps          2160p / 23.976 fps / 16:9 / Main 10 / HDR10 / BT.2020
+* MPEG-H HEVC Video     800 kbps            1080p / 23.976 fps / 16:9 / Main 10 / Dolby Vision MEL / BT.2020`,
+			wantProfile: "P7 MEL",
+			wantName:    "HEVC / 2160p / DV.HDR (P7 MEL)",
+			wantHDR:     "DV.HDR",
+		},
+		{
+			name: "Dolby Vision Enhancement Layer without FEL or MEL",
+			raw: `PLAYLIST REPORT:
+Name: 00800.MPLS
+
+VIDEO:
+Codec                   Bitrate             Description
+-----                   -------             -----------
+MPEG-H HEVC Video       57999 kbps          2160p / 23.976 fps / 16:9 / Main 10 / HDR10 / BT.2020
+* MPEG-H HEVC Video     2100 kbps           1080p / 23.976 fps / 16:9 / Main 10 / Dolby Vision Enhancement Layer`,
+			wantProfile: "",
+			wantName:    "HEVC / 2160p / DV.HDR",
+			wantHDR:     "DV.HDR",
+		},
+		{
+			name: "HDR10 only",
+			raw: `PLAYLIST REPORT:
+Name: 00800.MPLS
+
+VIDEO:
+Codec                   Bitrate             Description
+-----                   -------             -----------
+MPEG-H HEVC Video       57999 kbps          2160p / 23.976 fps / 16:9 / Main 10 / HDR10 / BT.2020`,
+			wantProfile: "",
+			wantName:    "HEVC / 2160p / HDR",
+			wantHDR:     "HDR",
+		},
+		{
+			name: "SDR only",
+			raw: `PLAYLIST REPORT:
+Name: 00800.MPLS
+
+VIDEO:
+Codec                   Bitrate             Description
+-----                   -------             -----------
+MPEG-4 AVC Video        30000 kbps          1080p / 23.976 fps / 16:9 / High Profile 4.1`,
+			wantProfile: "",
+			wantName:    "AVC / 1080p",
+			wantHDR:     "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := Parse(tc.raw)
+			if err != nil {
+				t.Fatalf("Parse error: %v", err)
+			}
+			if parsed.Video.DVProfile != tc.wantProfile {
+				t.Fatalf("DVProfile = %q, want %q", parsed.Video.DVProfile, tc.wantProfile)
+			}
+			if parsed.Video.Name != tc.wantName {
+				t.Fatalf("Video.Name = %q, want %q", parsed.Video.Name, tc.wantName)
+			}
+			if parsed.Video.HDRType != tc.wantHDR {
+				t.Fatalf("Video.HDRType = %q, want %q", parsed.Video.HDRType, tc.wantHDR)
+			}
+		})
+	}
+}
+

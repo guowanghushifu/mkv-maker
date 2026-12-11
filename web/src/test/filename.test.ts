@@ -191,6 +191,54 @@ describe('buildFilenamePreview', () => {
     expect(normalized).toBe('Nightcrawler - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio.mkv');
   });
 
+  it('ignores dvProfile and formatted video name when building the output filename', () => {
+    const fel = buildFilenamePreview(
+      {
+        title: 'The Amateur',
+        dvMergeEnabled: true,
+        video: {
+          name: 'HEVC / 2160p / DV.HDR (P7 FEL)',
+          codec: 'HEVC',
+          resolution: '2160p',
+          hdrType: 'DV.HDR',
+          dvProfile: 'P7 FEL',
+        },
+        audio: [
+          {
+            id: 'A1',
+            sourceIndex: 0,
+            name: 'English',
+            language: 'eng',
+            codecLabel: 'TrueHD.7.1.Atmos',
+            selected: true,
+            default: true,
+          },
+        ],
+        subtitles: [],
+      },
+      'The Amateur'
+    );
+    expect(fel).toBe('The Amateur - 2160p.BluRay.Remux.DV.HDR.HEVC.TrueHD.7.1.Atmos.mkv');
+
+    const mel = buildFilenamePreview(
+      {
+        title: 'The Amateur',
+        dvMergeEnabled: true,
+        video: {
+          name: 'HEVC / 2160p / DV.HDR (P7 MEL)',
+          codec: 'HEVC',
+          resolution: '2160p',
+          hdrType: 'DV.HDR',
+          dvProfile: 'P7 MEL',
+        },
+        audio: [],
+        subtitles: [],
+      },
+      'The Amateur'
+    );
+    expect(mel).toBe('The Amateur - 2160p.BluRay.Remux.DV.HDR.HEVC.UnknownAudio.mkv');
+  });
+
   it('sanitizes illegal characters and handles empty resolution and Chinese titles', () => {
     const sanitized = buildFilenamePreview(
       {

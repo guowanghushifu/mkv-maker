@@ -629,8 +629,85 @@ func TestCollectVisibleVideoAndAudioCodecLong(t *testing.T) {
 	}
 
 	video := CollectVisibleVideo(title)
-	if video.Codec != "HEVC" || video.Resolution != "2160p" || !video.DolbyVision || video.Name != "Main Feature" {
+	if video.Codec != "HEVC" || video.Resolution != "2160p" || !video.DolbyVision || video.DVProfile != "P7 FEL" || video.Name != "Main Feature" {
 		t.Fatalf("unexpected VisibleVideo: %+v", video)
+	}
+
+	dvCases := []struct {
+		name      string
+		track     Track
+		wantDV    bool
+		wantProf  string
+	}{
+		{
+			name: "BL+MEL+RPU yields P7 MEL",
+			track: Track{
+				Index:     0,
+				Type:      "Video",
+				CodecID:   "V_MPEGH/ISO/HEVC",
+				CodecLong: "MpegH HEVC Main10@L5.1 (dvhe.07.06 BL+MEL+RPU)",
+				VideoSize: "3840x2160",
+			},
+			wantDV:   true,
+			wantProf: "P7 MEL",
+		},
+		{
+			name: "dvh1 BL+FEL+RPU yields P7 FEL",
+			track: Track{
+				Index:     0,
+				Type:      "Video",
+				CodecID:   "V_MPEGH/ISO/HEVC",
+				TreeInfo:  "MpegH HEVC Main10@L5.1 (dvh1.07.06 BL+FEL+RPU)",
+				VideoSize: "3840x2160",
+			},
+			wantDV:   true,
+			wantProf: "P7 FEL",
+		},
+		{
+			name: "dvhe 07 BL+EL+RPU yields P7",
+			track: Track{
+				Index:     0,
+				Type:      "Video",
+				CodecID:   "V_MPEGH/ISO/HEVC",
+				CodecLong: "MpegH HEVC Main10@L5.1 (dvhe.07.06 BL+EL+RPU)",
+				VideoSize: "3840x2160",
+			},
+			wantDV:   true,
+			wantProf: "P7",
+		},
+		{
+			name: "dvhe 08 BL+RPU yields P8",
+			track: Track{
+				Index:     0,
+				Type:      "Video",
+				CodecID:   "V_MPEGH/ISO/HEVC",
+				CodecLong: "MpegH HEVC Main10@L5.1 (dvhe.08.06 BL+RPU)",
+				VideoSize: "3840x2160",
+			},
+			wantDV:   true,
+			wantProf: "P8",
+		},
+		{
+			name: "non-DV ignores video track Name",
+			track: Track{
+				Index:     0,
+				Type:      "Video",
+				Name:      "dvhe.07.06 BL+FEL+RPU",
+				CodecID:   "V_MPEGH/ISO/HEVC",
+				CodecLong: "MpegH HEVC Main10@L5.1",
+				VideoSize: "3840x2160",
+			},
+			wantDV:   false,
+			wantProf: "",
+		},
+	}
+	for _, tc := range dvCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CollectVisibleVideo(Title{Tracks: []Track{tc.track}})
+			if got.DolbyVision != tc.wantDV || got.DVProfile != tc.wantProf {
+				t.Fatalf("CollectVisibleVideo = %+v, want DolbyVision=%v DVProfile=%q", got, tc.wantDV, tc.wantProf)
+			}
+		})
 	}
 
 	audio, _ := CollectVisibleTracks(title)

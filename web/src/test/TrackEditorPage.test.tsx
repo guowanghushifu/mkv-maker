@@ -125,6 +125,42 @@ describe('TrackEditorPage', () => {
     expect(screen.queryByText(/video source attributes: hevc \/ 2160p \/ hdr\.dv/i)).not.toBeInTheDocument();
   });
 
+  it('renders Dolby Vision P7 FEL and P7 MEL profiles in video source attributes and video track name input', () => {
+    const felDraft = {
+      ...createDraft(),
+      video: {
+        name: 'HEVC / 2160p / DV.HDR (P7 FEL)',
+        codec: 'HEVC',
+        resolution: '2160p',
+        hdrType: 'DV.HDR',
+        dvProfile: 'P7 FEL',
+      },
+    };
+    const { rerender } = render(<TrackEditorPage locale="en" draft={felDraft} onChange={vi.fn()} />);
+
+    expect(screen.getByLabelText(/video track name/i)).toHaveValue('HEVC / 2160p / DV.HDR (P7 FEL)');
+    expect(
+      screen.getByText('Video source attributes: HEVC / 2160p / DV.HDR (P7 FEL)')
+    ).toBeInTheDocument();
+
+    const melDraft = {
+      ...createDraft(),
+      video: {
+        name: 'HEVC / 2160p / DV.HDR (P7 MEL)',
+        codec: 'HEVC',
+        resolution: '2160p',
+        hdrType: 'DV.HDR',
+        dvProfile: 'P7 MEL',
+      },
+    };
+    rerender(<TrackEditorPage locale="zh" draft={melDraft} onChange={vi.fn()} />);
+
+    expect(screen.getByLabelText(/视频轨道名称/i)).toHaveValue('HEVC / 2160p / DV.HDR (P7 MEL)');
+    expect(
+      screen.getByText('视频源属性: HEVC / 2160p / DV.HDR (P7 MEL)')
+    ).toBeInTheDocument();
+  });
+
   it('renders overview cards for title, video source attributes, and filename preview', () => {
     render(
       <TrackEditorPage

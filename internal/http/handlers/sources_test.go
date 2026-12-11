@@ -270,6 +270,7 @@ func TestSourcesHandlerResolveBuildsFrontendDraftFromParsedBDInfo(t *testing.T) 
 				Codec      string `json:"codec"`
 				Resolution string `json:"resolution"`
 				HDRType    string `json:"hdrType"`
+				DVProfile  string `json:"dvProfile"`
 			} `json:"video"`
 			Audio []struct {
 				ID          string `json:"id"`
@@ -315,7 +316,7 @@ func TestSourcesHandlerResolveBuildsFrontendDraftFromParsedBDInfo(t *testing.T) 
 	if !body.Draft.DVMergeEnabled {
 		t.Fatal("expected dvMergeEnabled to be true")
 	}
-	if body.Draft.Video.Codec != "HEVC" || body.Draft.Video.Resolution != "2160p" || body.Draft.Video.HDRType != "DV.HDR" {
+	if body.Draft.Video.Codec != "HEVC" || body.Draft.Video.Resolution != "2160p" || body.Draft.Video.HDRType != "DV.HDR" || body.Draft.Video.Name != "HEVC / 2160p / DV.HDR" {
 		t.Fatalf("unexpected video %+v", body.Draft.Video)
 	}
 	if len(body.Draft.Audio) != 3 || len(body.Draft.Subtitles) != 2 {
@@ -1449,5 +1450,216 @@ func TestSourcesHandlerResolveUsesSourceLookupFastPath(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected SourceLookup fast path + case-insensitive playlist to succeed, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSourcesHandlerResolveVideoDefaultNameAndDVProfile(t *testing.T) {
+	setupDisc := func(t *testing.T, sourceID string) string {
+		t.Helper()
+		inputRoot := t.TempDir()
+		sourcePath := filepath.Join(inputRoot, sourceID)
+		if err := os.MkdirAll(filepath.Join(sourcePath, "BDMV", "PLAYLIST"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sourcePath, "BDMV", "PLAYLIST", "00800.MPLS"), []byte("mpls"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return inputRoot
+	}
+
+	cases := []struct {
+		name        string
+		rawBDInfo   string
+		video       guiserver.VisibleVideo
+		wantName    string
+		wantProfile string
+		wantHDRType string
+		wantCodec   string
+		wantRes     string
+	}{
+		{
+			name: "MakeMKV P7 FEL with BDInfo generic DV",
+			rawBDInfo: strings.Join([]string{
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+				"VIDEO:",
+				"MPEG-H HEVC Video  44336 kbps  2160p / 23.976 fps / HDR10 / BT.2020",
+				"* MPEG-H HEVC Video  4970 kbps  1080p / 23.976 fps / Dolby Vision Enhancement Layer",
+			}, "\n"),
+			video: guiserver.VisibleVideo{
+				Codec:       "HEVC",
+				Resolution:  "2160p",
+				DolbyVision: true,
+				DVProfile:   "P7 FEL",
+			},
+			wantName:    "HEVC / 2160p / DV.HDR (P7 FEL)",
+			wantProfile: "P7 FEL",
+			wantHDRType: "DV.HDR",
+			wantCodec:   "HEVC",
+			wantRes:     "2160p",
+		},
+		{
+			name: "MakeMKV P7 MEL overrides BDInfo FEL",
+			rawBDInfo: strings.Join([]string{
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+				"VIDEO:",
+				"MPEG-H HEVC Video  44336 kbps  2160p / 23.976 fps / HDR10 / BT.2020",
+				"* MPEG-H HEVC Video  1200 kbps  1080p / 23.976 fps / Dolby Vision FEL",
+			}, "\n"),
+			video: guiserver.VisibleVideo{
+				Codec:       "HEVC",
+				Resolution:  "2160p",
+				DolbyVision: true,
+				DVProfile:   "P7 MEL",
+			},
+			wantName:    "HEVC / 2160p / DV.HDR (P7 MEL)",
+			wantProfile: "P7 MEL",
+			wantHDRType: "DV.HDR",
+			wantCodec:   "HEVC",
+			wantRes:     "2160p",
+		},
+		{
+			name: "MakeMKV DV upgrade from HDR10 BDInfo sets DV.HDR and P7 FEL",
+			rawBDInfo: strings.Join([]string{
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+				"VIDEO:",
+				"MPEG-H HEVC Video  44336 kbps  2160p / 23.976 fps / HDR10 / BT.2020",
+			}, "\n"),
+			video: guiserver.VisibleVideo{
+				Codec:       "HEVC",
+				Resolution:  "2160p",
+				DolbyVision: true,
+				DVProfile:   "P7 FEL",
+			},
+			wantName:    "HEVC / 2160p / DV.HDR (P7 FEL)",
+			wantProfile: "P7 FEL",
+			wantHDRType: "DV.HDR",
+			wantCodec:   "HEVC",
+			wantRes:     "2160p",
+		},
+		{
+			name: "MakeMKV DolbyVision false suppresses stale BDInfo FEL",
+			rawBDInfo: strings.Join([]string{
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+				"VIDEO:",
+				"MPEG-H HEVC Video  44336 kbps  2160p / 23.976 fps / HDR10 / BT.2020",
+				"* MPEG-H HEVC Video  4970 kbps  1080p / 23.976 fps / Dolby Vision FEL",
+			}, "\n"),
+			video: guiserver.VisibleVideo{
+				Codec:       "HEVC",
+				Resolution:  "2160p",
+				DolbyVision: false,
+				DVProfile:   "",
+			},
+			wantName:    "HEVC / 2160p / DV.HDR",
+			wantProfile: "",
+			wantHDRType: "DV.HDR",
+			wantCodec:   "HEVC",
+			wantRes:     "2160p",
+		},
+		{
+			name: "Generic DV without profile",
+			rawBDInfo: strings.Join([]string{
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+				"VIDEO:",
+				"MPEG-H HEVC Video  44336 kbps  2160p / 23.976 fps / HDR10 / BT.2020",
+				"* MPEG-H HEVC Video  4970 kbps  1080p / 23.976 fps / Dolby Vision Enhancement Layer",
+			}, "\n"),
+			video: guiserver.VisibleVideo{
+				Codec:       "HEVC",
+				Resolution:  "2160p",
+				DolbyVision: true,
+			},
+			wantName:    "HEVC / 2160p / DV.HDR",
+			wantProfile: "",
+			wantHDRType: "DV.HDR",
+			wantCodec:   "HEVC",
+			wantRes:     "2160p",
+		},
+		{
+			name: "HDR10 only",
+			rawBDInfo: strings.Join([]string{
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+				"VIDEO:",
+				"MPEG-H HEVC Video  44336 kbps  2160p / 23.976 fps / HDR10 / BT.2020",
+			}, "\n"),
+			video: guiserver.VisibleVideo{
+				Codec:      "HEVC",
+				Resolution: "2160p",
+			},
+			wantName:    "HEVC / 2160p / HDR",
+			wantProfile: "",
+			wantHDRType: "HDR",
+			wantCodec:   "HEVC",
+			wantRes:     "2160p",
+		},
+		{
+			name: "SDR fallback to MakeMKV AVC and 1080p when BDInfo omits VIDEO",
+			rawBDInfo: strings.Join([]string{
+				"PLAYLIST REPORT:",
+				"Name: 00800.MPLS",
+				"AUDIO:",
+				"LPCM Audio  English  2.0",
+			}, "\n"),
+			video: guiserver.VisibleVideo{
+				Codec:      "MPEG-4 AVC",
+				Resolution: "1920x1080",
+			},
+			wantName:    "AVC / 1080p",
+			wantProfile: "",
+			wantHDRType: "",
+			wantCodec:   "AVC",
+			wantRes:     "1080p",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sourceID := "Disc"
+			inputRoot := setupDisc(t, sourceID)
+			sourcePath := filepath.Join(inputRoot, sourceID)
+
+			h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+				items: []media.SourceEntry{{ID: sourceID, Name: sourceID, Path: sourcePath, Type: media.SourceBDMV}},
+			}, stubPlaylistInspector{
+				result: MakeMKVInspection{
+					PlaylistName: "00800.MPLS",
+					Video:        tc.video,
+					Audio:        []resolveTrack{{ID: "A1", Name: "English", Language: "eng", SourceIndex: 0}},
+				},
+			})
+
+			body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": tc.rawBDInfo})
+			req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+			w := httptest.NewRecorder()
+			h.Resolve(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+
+			var resp resolveSourceResponse
+			if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Draft.Video.Name != tc.wantName {
+				t.Fatalf("Draft.Video.Name = %q, want %q", resp.Draft.Video.Name, tc.wantName)
+			}
+			if resp.Draft.Video.DVProfile != tc.wantProfile {
+				t.Fatalf("Draft.Video.DVProfile = %q, want %q", resp.Draft.Video.DVProfile, tc.wantProfile)
+			}
+			if resp.Draft.Video.HDRType != tc.wantHDRType {
+				t.Fatalf("Draft.Video.HDRType = %q, want %q", resp.Draft.Video.HDRType, tc.wantHDRType)
+			}
+			if resp.Draft.Video.Codec != tc.wantCodec || resp.Draft.Video.Resolution != tc.wantRes {
+				t.Fatalf("Codec/Resolution = (%q, %q), want (%q, %q)",
+					resp.Draft.Video.Codec, resp.Draft.Video.Resolution, tc.wantCodec, tc.wantRes)
+			}
+		})
 	}
 }
