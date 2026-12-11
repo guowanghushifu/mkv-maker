@@ -414,4 +414,69 @@ describe('ReviewPage', () => {
     expect(screen.queryByRole('button', { name: /start remux/i })).toBeNull();
     expect(screen.getByRole('button', { name: /emergency stop/i })).toBeEnabled();
   });
+
+  it('uses a responsive 2x2 grid on mobile and single flex row on desktop for review actions', () => {
+    const { rerender } = render(
+      <ReviewPage
+        locale="en"
+        source={baseSource}
+        bdinfo={baseBdinfo}
+        draft={baseDraft}
+        outputFilename="Nightcrawler - 2160p.mkv"
+        outputPath="/remux/Nightcrawler - 2160p.mkv"
+        submitting={false}
+        startDisabled={false}
+        submitError={null}
+        currentJob={null}
+        currentLog=""
+        onBack={vi.fn()}
+        onStartNextRemux={vi.fn()}
+        onStopCurrentJob={vi.fn()}
+        onSubmit={vi.fn()}
+      />
+    );
+
+    const backButton = screen.getByRole('button', { name: /back/i });
+    const startButton = screen.getByRole('button', { name: /start remux/i });
+    const stopButton = screen.getByRole('button', { name: /emergency stop/i });
+    const nextButton = screen.getByRole('button', { name: /start next remux/i });
+    const actionBar = startButton.parentElement;
+
+    expect(actionBar).toHaveClass('grid', 'grid-cols-2', 'sm:flex');
+    expect(startButton).toHaveClass('order-1', 'sm:order-2', 'w-full', 'sm:w-auto');
+    expect(stopButton).toHaveClass('order-2', 'sm:order-3', 'w-full', 'sm:w-auto');
+    expect(backButton).toHaveClass('order-3', 'sm:order-1', 'w-full', 'sm:w-auto');
+    expect(nextButton).toHaveClass('order-4', 'sm:order-4', 'sm:ml-auto', 'w-full', 'sm:w-auto');
+
+    rerender(
+      <ReviewPage
+        locale="en"
+        source={null}
+        bdinfo={null}
+        draft={null}
+        submitting={false}
+        startDisabled={true}
+        submitError={null}
+        currentJob={{
+          id: 'job-bg',
+          sourceName: 'Background Disc',
+          outputName: 'Background.mkv',
+          outputPath: '/remux/Background.mkv',
+          playlistName: '00001.MPLS',
+          createdAt: '2026-03-29T12:00:00Z',
+          status: 'running',
+        }}
+        currentLog=""
+        onBack={vi.fn()}
+        onStartNextRemux={vi.fn()}
+        onStopCurrentJob={vi.fn()}
+        onSubmit={vi.fn()}
+      />
+    );
+
+    const monitorStop = screen.getByRole('button', { name: /emergency stop/i });
+    const monitorNext = screen.getByRole('button', { name: /start next remux/i });
+    expect(monitorStop.parentElement).toHaveClass('grid', 'grid-cols-2', 'sm:flex');
+    expect(monitorNext.parentElement).toBe(monitorStop.parentElement);
+  });
 });

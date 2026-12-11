@@ -22,7 +22,7 @@ function App() {
   if (workflow.currentStep === 'login') {
     return (
       <div className="min-h-dvh bg-zinc-50 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-        <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-end">
+        <div className="w-full max-w-6xl mx-auto px-2.5 sm:px-6 h-14 flex items-center justify-end">
           <Button variant="ghost" size="sm" onClick={workflow.toggleLocale}>
             <Languages className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{workflow.locale === 'zh' ? '中文 / EN' : 'EN / 中文'}</span>

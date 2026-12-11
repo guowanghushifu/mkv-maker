@@ -62,7 +62,7 @@ type TrackEditorPageProps = {
 type TrackGroup = 'audio' | 'subtitles';
 
 const inputBaseClass =
-  'w-full h-9 rounded-lg border border-zinc-200 bg-white px-3 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition';
+  'w-full h-9 rounded-md border border-zinc-200 bg-white px-2.5 sm:px-3 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition';
 
 function moveTrackByOffset(tracks: DraftTrack[], trackId: string, offset: -1 | 1): DraftTrack[] {
   const index = tracks.findIndex((track) => track.id === trackId);
@@ -224,7 +224,7 @@ export function TrackEditorPage({
                 <tr
                   key={track.id}
                   className={cn(
-                    'transition-colors max-md:grid max-md:grid-cols-12 max-md:gap-x-2.5 max-md:gap-y-2.5 max-md:p-3.5 max-md:items-center',
+                    'transition-colors max-md:grid max-md:grid-cols-12 max-md:gap-x-2 max-md:gap-y-2 max-md:p-2.5 max-md:items-center',
                     track.selected ? 'bg-white' : 'bg-zinc-50/70',
                     isDropTarget &&
                       'is-drop-target bg-blue-50/50 md:[&>td]:border-t-2 md:[&>td]:border-t-blue-600 max-md:ring-2 max-md:ring-inset max-md:ring-blue-600'
@@ -261,7 +261,7 @@ export function TrackEditorPage({
                         onDragStart={(event) => handleDragStart(event, group, track.id)}
                         onDragEnd={handleDragEnd}
                         onKeyDown={(event) => handleKeyboardReorder(group, track.id, event.key)}
-                        className="hidden md:inline-flex items-center justify-center h-7 w-7 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 cursor-grab active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                        className="hidden md:inline-flex items-center justify-center h-7 w-7 rounded-sm text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 cursor-grab active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
                       >
                         <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -270,7 +270,7 @@ export function TrackEditorPage({
                         aria-label={text.editor.moveUp(track.name)}
                         disabled={index === 0}
                         onClick={() => handleReorderByOffset(group, track.id, -1)}
-                        className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                        className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-sm border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
                       >
                         <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -279,7 +279,7 @@ export function TrackEditorPage({
                         aria-label={text.editor.moveDown(track.name)}
                         disabled={index === tracks.length - 1}
                         onClick={() => handleReorderByOffset(group, track.id, 1)}
-                        className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                        className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-sm border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
                       >
                         <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -294,7 +294,7 @@ export function TrackEditorPage({
                   >
                     <span
                       className={cn(
-                        'inline-flex items-center rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-xs',
+                        'inline-flex items-center rounded-sm bg-zinc-100 px-1.5 py-0.5 font-mono text-xs',
                         track.selected ? 'text-zinc-700' : 'text-zinc-400'
                       )}
                     >
@@ -315,7 +315,7 @@ export function TrackEditorPage({
                         updateSubtitleTrack(track.id, (current) => ({ ...current, name: event.target.value }));
                       }}
                       className={cn(
-                        'w-full h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-base md:text-sm focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition',
+                        'w-full h-8 rounded-md border border-zinc-200 bg-white px-2 md:px-2.5 text-base md:text-sm focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition',
                         track.selected ? 'text-zinc-900' : 'text-zinc-400 bg-zinc-50/70'
                       )}
                     />
@@ -341,7 +341,7 @@ export function TrackEditorPage({
                         }));
                       }}
                       className={cn(
-                        'w-full h-8 rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-base md:text-[13px] focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition',
+                        'w-full h-8 rounded-md border border-zinc-200 bg-white px-2 md:px-2.5 font-mono text-base md:text-[13px] focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition',
                         track.selected ? 'text-zinc-900' : 'text-zinc-400 bg-zinc-50/70'
                       )}
                     />
@@ -365,8 +365,8 @@ export function TrackEditorPage({
                     className={cn(
                       'md:px-3 md:py-2 md:text-center max-md:order-6',
                       isAudioTable
-                        ? 'max-md:col-span-6 max-md:flex max-md:items-center max-md:justify-between max-md:rounded-lg max-md:bg-zinc-50 max-md:px-2.5 max-md:py-1.5'
-                        : 'max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-lg max-md:bg-zinc-50 max-md:px-2 max-md:py-1.5'
+                        ? 'max-md:col-span-6 max-md:flex max-md:items-center max-md:justify-between max-md:rounded-md max-md:bg-zinc-50 max-md:px-2 max-md:py-1.5'
+                        : 'max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 max-md:px-1.5 max-md:py-1.5'
                     )}
                   >
                     <span className="md:hidden text-[11px] font-medium text-zinc-500">
@@ -389,8 +389,8 @@ export function TrackEditorPage({
                     className={cn(
                       'md:px-3 md:py-2 md:text-center max-md:order-6',
                       isAudioTable
-                        ? 'max-md:col-span-6 max-md:flex max-md:items-center max-md:justify-between max-md:rounded-lg max-md:bg-zinc-50 max-md:px-2.5 max-md:py-1.5'
-                        : 'max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-lg max-md:bg-zinc-50 max-md:px-2 max-md:py-1.5'
+                        ? 'max-md:col-span-6 max-md:flex max-md:items-center max-md:justify-between max-md:rounded-md max-md:bg-zinc-50 max-md:px-2 max-md:py-1.5'
+                        : 'max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 max-md:px-1.5 max-md:py-1.5'
                     )}
                   >
                     <span className="md:hidden text-[11px] font-medium text-zinc-500">
@@ -411,7 +411,7 @@ export function TrackEditorPage({
                   </td>
 
                   {!isAudioTable ? (
-                    <td className="md:px-3 md:py-2 md:text-center max-md:order-6 max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-lg max-md:bg-zinc-50 max-md:px-2 max-md:py-1.5">
+                    <td className="md:px-3 md:py-2 md:text-center max-md:order-6 max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 max-md:px-1.5 max-md:py-1.5">
                       <span className="md:hidden text-[11px] font-medium text-zinc-500">
                         {text.editor.columns.forced}
                       </span>
@@ -436,7 +436,7 @@ export function TrackEditorPage({
   const selectedSubtitlesCount = draft.subtitles.filter((track) => track.selected).length;
 
   return (
-    <section className="space-y-4 sm:space-y-5">
+    <section className="space-y-3 sm:space-y-5">
       <h1 className="text-lg font-semibold tracking-tight text-zinc-900">{text.editor.title}</h1>
 
       <datalist id="common-track-languages">
@@ -448,7 +448,7 @@ export function TrackEditorPage({
       {warnings.length > 0 ? (
         <section
           role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900 space-y-1.5"
+          className="rounded-md border border-amber-200 bg-amber-50/70 px-3 sm:px-4 py-2.5 sm:py-3 text-xs text-amber-900 space-y-1.5"
         >
           <div className="flex items-center gap-1.5 font-semibold">
             <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
@@ -462,8 +462,8 @@ export function TrackEditorPage({
         </section>
       ) : null}
 
-      <div className="rounded-2xl border border-zinc-200/90 bg-white p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="rounded-lg border border-zinc-200/90 bg-white p-2.5 sm:p-5 shadow-xs space-y-3 sm:space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
           <div className="min-w-0">
             <label htmlFor="draft-title" className="block text-xs font-medium text-zinc-600 mb-1.5">
               {text.editor.titleLabel}
@@ -515,7 +515,7 @@ export function TrackEditorPage({
         </div>
 
         {typeof filenamePreview === 'string' ? (
-          <div className="pt-4 border-t border-zinc-100 space-y-2">
+          <div className="pt-3 sm:pt-4 border-t border-zinc-100 space-y-1.5 sm:space-y-2">
             {onFilenameChange ? (
               <>
                 <div className="flex items-center justify-between gap-2">
@@ -563,8 +563,8 @@ export function TrackEditorPage({
         ) : null}
       </div>
 
-      <section className="rounded-2xl border border-zinc-200/90 bg-white shadow-xs overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-zinc-100">
+      <section className="rounded-lg border border-zinc-200/90 bg-white shadow-xs overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-100">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-zinc-900">{text.editor.audioHeading}</h2>
             <span className="inline-flex items-center rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 tabular-nums">
@@ -600,8 +600,8 @@ export function TrackEditorPage({
         {renderTrackTable('audio', draft.audio)}
       </section>
 
-      <section className="rounded-2xl border border-zinc-200/90 bg-white shadow-xs overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-zinc-100">
+      <section className="rounded-lg border border-zinc-200/90 bg-white shadow-xs overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-100">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-zinc-900">{text.editor.subtitlesHeading}</h2>
             <span className="inline-flex items-center rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 tabular-nums">
@@ -637,7 +637,7 @@ export function TrackEditorPage({
           ) : null}
         </div>
         {draft.subtitles.length === 0 ? (
-          <p className="px-5 py-6 text-sm text-zinc-400">{text.editor.noSubtitles}</p>
+          <p className="px-2.5 sm:px-5 py-4 sm:py-6 text-sm text-zinc-400">{text.editor.noSubtitles}</p>
         ) : (
           renderTrackTable('subtitles', draft.subtitles)
         )}

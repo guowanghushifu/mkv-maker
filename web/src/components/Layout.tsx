@@ -53,7 +53,7 @@ export function Layout({
   return (
     <div className="min-h-dvh flex flex-col bg-zinc-50 overflow-x-clip">
       <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-white/85 backdrop-blur-md pt-[env(safe-area-inset-top)]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 min-h-14 py-2 sm:py-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="max-w-6xl mx-auto px-2.5 sm:px-6 min-h-14 py-2 sm:py-0 flex flex-wrap items-center justify-between gap-x-2 sm:gap-x-3 gap-y-2">
           <div className="flex items-center gap-2 shrink-0">
             <Disc3 className="h-5 w-5 shrink-0 text-zinc-900" aria-hidden="true" />
             <span className="font-semibold tracking-tight text-zinc-900 text-sm sm:text-[15px] whitespace-nowrap">
@@ -74,7 +74,7 @@ export function Layout({
                     <span
                       aria-current={isActive ? 'step' : undefined}
                       className={cn(
-                        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                        'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
                         isActive && 'bg-zinc-900 text-white',
                         !isActive && isCompleted && 'bg-zinc-100 text-zinc-700',
                         !isActive && !isCompleted && 'text-zinc-400'
@@ -123,7 +123,7 @@ export function Layout({
           </div>
         </div>
 
-        <div className="md:hidden border-t border-zinc-100 px-3 py-1.5">
+        <div className="md:hidden border-t border-zinc-100 px-2.5 py-1.5">
           <ol className="grid grid-cols-4 gap-1" aria-label={text.layout.shellNavAria}>
             {shellSteps.map((step, index) => {
               const isActive = step === activeStep;
@@ -133,7 +133,7 @@ export function Layout({
                   <span
                     aria-current={isActive ? 'step' : undefined}
                     className={cn(
-                      'flex items-center justify-center gap-1 rounded-md py-1 px-1.5 text-[11px] font-medium truncate',
+                      'flex items-center justify-center gap-1 rounded-sm py-1 px-1.5 text-[11px] font-medium truncate',
                       isActive && 'bg-zinc-900 text-white',
                       !isActive && isCompleted && 'bg-zinc-100 text-zinc-700',
                       !isActive && !isCompleted && 'text-zinc-400'
@@ -154,8 +154,8 @@ export function Layout({
       </header>
 
       {showContextStrip ? (
-        <section aria-label={text.layout.contextAria} className="max-w-6xl mx-auto w-full px-4 sm:px-6 pt-3 sm:pt-4">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-zinc-200/70 bg-white/80 px-3.5 py-2 text-xs text-zinc-600">
+        <section aria-label={text.layout.contextAria} className="max-w-6xl mx-auto w-full px-2.5 sm:px-6 pt-2.5 sm:pt-4">
+          <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1 sm:gap-y-1.5 rounded-md border border-zinc-200/70 bg-white/80 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs text-zinc-600">
             {hasSource ? (
               <div className="flex items-center gap-1.5 min-w-0" title={context.source}>
                 <Disc className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
@@ -190,9 +190,9 @@ export function Layout({
         </section>
       ) : null}
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-6">{children}</main>
+      <main className="flex-1 w-full max-w-6xl mx-auto px-2.5 sm:px-6 py-3 sm:py-6">{children}</main>
 
-      <footer className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-right text-xs text-zinc-400 tabular-nums">
+      <footer className="w-full max-w-6xl mx-auto px-2.5 sm:px-6 py-3 sm:py-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-right text-xs text-zinc-400 tabular-nums">
         {text.layout.buildTimeTitle}: {buildTime}
       </footer>
     </div>

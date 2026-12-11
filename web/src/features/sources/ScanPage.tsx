@@ -95,8 +95,8 @@ export function ScanPage({
   };
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="space-y-3 sm:space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <h1 className="text-lg font-semibold tracking-tight text-zinc-900">{text.scan.title}</h1>
           {sources.length > 0 ? (
@@ -124,7 +124,7 @@ export function ScanPage({
       {error ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-xs text-red-700"
+          className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50/70 px-2.5 sm:px-3.5 py-2 sm:py-2.5 text-xs text-red-700"
         >
           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span className="break-words">{error}</span>
@@ -132,13 +132,13 @@ export function ScanPage({
       ) : null}
 
       {sources.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-zinc-200 bg-white/70 px-6 py-12 text-center">
+        <div className="rounded-lg border border-dashed border-zinc-200 bg-white/70 px-4 sm:px-6 py-8 sm:py-12 text-center">
           <HardDrive className="h-8 w-8 text-zinc-300 mx-auto mb-2.5" aria-hidden="true" />
           <p className="text-sm text-zinc-500">{text.scan.empty}</p>
         </div>
       ) : (
         <>
-          <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="flex flex-col sm:flex-row gap-2 sm:gap-2.5">
             <div className="relative flex-1">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400"
@@ -150,7 +150,7 @@ export function ScanPage({
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder={text.scan.searchPlaceholder}
                 aria-label={text.scan.searchPlaceholder}
-                className="w-full h-9 rounded-lg border border-zinc-200 bg-white pl-9 pr-8 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-400 appearance-none focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition"
+                className="w-full h-9 rounded-md border border-zinc-200 bg-white pl-9 pr-8 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-400 appearance-none focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition"
               />
               {searchQuery ? (
                 <button
@@ -173,18 +173,18 @@ export function ScanPage({
           </div>
 
           {visibleSources.length === 0 ? (
-            <div className="rounded-2xl border border-zinc-200/80 bg-white px-6 py-10 text-center text-sm text-zinc-500">
+            <div className="rounded-lg border border-zinc-200/80 bg-white px-4 sm:px-6 py-8 sm:py-10 text-center text-sm text-zinc-500">
               {text.scan.noSearchMatches}
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 sm:gap-3">
               {visibleSources.map((source) => {
                 const isSelected = source.id === selectedSourceId;
                 return (
                   <label
                     key={source.id}
                     className={cn(
-                      'group relative flex flex-col gap-2 rounded-xl border p-4 cursor-pointer transition-all',
+                      'group relative flex flex-col gap-1.5 sm:gap-2 rounded-lg border p-3 sm:p-4 cursor-pointer transition-all',
                       isSelected
                         ? 'border-blue-600 bg-blue-50/30 ring-1 ring-blue-600/20'
                         : 'border-zinc-200/90 bg-white hover:border-zinc-300 hover:bg-zinc-50/40'
@@ -202,7 +202,7 @@ export function ScanPage({
                       <div className="flex items-center gap-2">
                         <span
                           className={cn(
-                            'inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset',
+                            'inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset',
                             source.type === 'iso'
                               ? 'bg-violet-50 text-violet-700 ring-violet-200/70'
                               : 'bg-sky-50 text-sky-700 ring-sky-200/70'

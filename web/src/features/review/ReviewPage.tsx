@@ -108,12 +108,12 @@ export function ReviewPage({
   }, [currentLog, currentJob?.id]);
 
   return (
-    <section className="space-y-4 sm:space-y-5">
+    <section className="space-y-3 sm:space-y-5">
       <h1 className="text-lg font-semibold tracking-tight text-zinc-900">{text.review.title}</h1>
 
       {draft ? (
-        <section className="rounded-2xl border border-zinc-200/90 bg-white shadow-xs overflow-hidden">
-          <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-zinc-100">
+        <section className="rounded-lg border border-zinc-200/90 bg-white shadow-xs overflow-hidden">
+          <div className="flex items-center justify-between px-2.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-100">
             <h2 className="text-sm font-semibold text-zinc-900">{text.review.finalTrackList}</h2>
             <span className="inline-flex items-center rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 tabular-nums">
               {trackRows.length}
@@ -123,12 +123,12 @@ export function ReviewPage({
             {trackRows.map((row, index) => (
               <li
                 key={row.key}
-                className="flex flex-wrap items-center gap-2 sm:gap-3 px-4 sm:px-5 py-2.5 text-sm"
+                className="flex flex-wrap items-center gap-1.5 sm:gap-3 px-2.5 sm:px-5 py-2 sm:py-2.5 text-sm"
               >
                 <span className="w-5 text-xs font-mono text-zinc-400 tabular-nums">{index + 1}</span>
                 <span
                   className={cn(
-                    'inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium',
+                    'inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium',
                     row.kind === 'video' && 'bg-zinc-100 text-zinc-700',
                     row.kind === 'audio' && 'bg-blue-50 text-blue-700',
                     row.kind === 'subtitle' && 'bg-violet-50 text-violet-700'
@@ -138,7 +138,7 @@ export function ReviewPage({
                 </span>
                 <span className="font-medium text-zinc-900 break-words">{row.name}</span>
                 {row.language ? (
-                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-xs text-zinc-600">
+                  <span className="rounded-sm bg-zinc-100 px-1.5 py-0.5 font-mono text-xs text-zinc-600">
                     {row.language}
                   </span>
                 ) : null}
@@ -157,7 +157,7 @@ export function ReviewPage({
           </ol>
         </section>
       ) : (
-        <div className="rounded-xl border border-zinc-200/80 bg-white px-4 py-3 text-sm text-zinc-600">
+        <div className="rounded-lg border border-zinc-200/80 bg-white px-3 sm:px-4 py-2.5 sm:py-3 text-sm text-zinc-600">
           {text.review.monitorOnlyHint}
         </div>
       )}
@@ -165,7 +165,7 @@ export function ReviewPage({
       {overwriteConflictPath ? (
         <section
           role="alert"
-          className="rounded-2xl border border-red-200 bg-red-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="rounded-lg border border-red-200 bg-red-50/70 p-2.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
         >
           <div className="space-y-1 min-w-0">
             <strong className="block text-sm font-semibold text-red-900">
@@ -191,57 +191,59 @@ export function ReviewPage({
         </section>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {draft ? (
-            <>
-              <Button variant="subtle" onClick={onBack}>
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                <span>{text.review.backButton}</span>
-              </Button>
-              <Button
-                onClick={() => void onSubmit()}
-                disabled={submitting || startDisabled || stoppingJob}
-              >
-                {submitting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Play className="h-4 w-4" aria-hidden="true" />
-                )}
-                <span>{submitting ? text.review.startingRemuxButton : text.review.startRemuxButton}</span>
-              </Button>
-            </>
-          ) : null}
-          <Button
-            variant="danger"
-            onClick={() => void onStopCurrentJob()}
-            disabled={submitting || stoppingJob || currentJob?.status !== 'running'}
-          >
-            {stoppingJob ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            )}
-            <span>{stoppingJob ? text.review.stoppingRemuxButton : text.review.stopRemuxButton}</span>
-          </Button>
-        </div>
-
-        <div className="sm:ml-auto">
-          <Button
-            variant="subtle"
-            onClick={() => void onStartNextRemux()}
-            disabled={currentJob?.status === 'running'}
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{text.review.startNextRemuxButton}</span>
-          </Button>
-        </div>
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+        {draft ? (
+          <>
+            <Button
+              variant="subtle"
+              onClick={onBack}
+              className="order-3 sm:order-1 w-full sm:w-auto px-2.5 sm:px-3.5"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{text.review.backButton}</span>
+            </Button>
+            <Button
+              onClick={() => void onSubmit()}
+              disabled={submitting || startDisabled || stoppingJob}
+              className="order-1 sm:order-2 w-full sm:w-auto px-2.5 sm:px-3.5"
+            >
+              {submitting ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>{submitting ? text.review.startingRemuxButton : text.review.startRemuxButton}</span>
+            </Button>
+          </>
+        ) : null}
+        <Button
+          variant="danger"
+          onClick={() => void onStopCurrentJob()}
+          disabled={submitting || stoppingJob || currentJob?.status !== 'running'}
+          className="order-2 sm:order-3 w-full sm:w-auto px-2.5 sm:px-3.5"
+        >
+          {stoppingJob ? (
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+          ) : (
+            <Square className="h-3.5 w-3.5 shrink-0 fill-current" aria-hidden="true" />
+          )}
+          <span>{stoppingJob ? text.review.stoppingRemuxButton : text.review.stopRemuxButton}</span>
+        </Button>
+        <Button
+          variant="subtle"
+          onClick={() => void onStartNextRemux()}
+          disabled={currentJob?.status === 'running'}
+          className="order-4 sm:order-4 sm:ml-auto w-full sm:w-auto px-2.5 sm:px-3.5"
+        >
+          <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{text.review.startNextRemuxButton}</span>
+        </Button>
       </div>
 
       {submitError ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-xs text-red-700"
+          className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50/70 px-2.5 sm:px-3.5 py-2 sm:py-2.5 text-xs text-red-700"
         >
           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span className="break-words">{submitError}</span>
@@ -249,7 +251,7 @@ export function ReviewPage({
       ) : null}
 
       {currentJob ? (
-        <section className="rounded-2xl border border-zinc-200/90 bg-white p-4 sm:p-5 shadow-xs space-y-4">
+        <section className="rounded-lg border border-zinc-200/90 bg-white p-2.5 sm:p-5 shadow-xs space-y-3 sm:space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
               <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
@@ -263,7 +265,7 @@ export function ReviewPage({
           </div>
 
           {currentJob.outputPath ? (
-            <div className="rounded-xl bg-zinc-50 border border-zinc-200/70 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2.5 text-xs">
+            <div className="rounded-md bg-zinc-50 border border-zinc-200/70 px-2.5 sm:px-3.5 py-2 sm:py-2.5 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2.5 text-xs">
               <span className="font-medium text-zinc-500 shrink-0">{text.review.path}</span>
               <span className="font-mono text-zinc-800 break-all">{currentJob.outputPath}</span>
             </div>
@@ -300,7 +302,7 @@ export function ReviewPage({
           {currentJob.commandPreview ? (
             <div className="space-y-1.5">
               <h3 className="text-xs font-medium text-zinc-500">{text.review.commandPreview}</h3>
-              <pre className="rounded-xl bg-zinc-950 text-zinc-300 font-mono text-xs leading-relaxed p-3.5 overflow-auto max-h-40">
+              <pre className="rounded-md bg-zinc-950 text-zinc-300 font-mono text-xs leading-relaxed p-2.5 sm:p-3.5 overflow-auto max-h-40">
                 {currentJob.commandPreview}
               </pre>
             </div>
@@ -310,7 +312,7 @@ export function ReviewPage({
             <h3 className="text-xs font-medium text-zinc-500">{text.review.logOutput}</h3>
             <pre
               ref={logRef}
-              className="rounded-xl bg-zinc-950 text-zinc-200 font-mono text-xs leading-relaxed p-3.5 overflow-auto max-h-72 sm:max-h-96"
+              className="rounded-md bg-zinc-950 text-zinc-200 font-mono text-xs leading-relaxed p-2.5 sm:p-3.5 overflow-auto max-h-72 sm:max-h-96"
             >
               {currentLog || text.review.waitingForLogOutput}
             </pre>

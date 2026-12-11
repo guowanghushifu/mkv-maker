@@ -28,7 +28,10 @@ describe('BDInfoPage', () => {
     );
 
     expect(screen.getByRole('heading', { name: /^bdinfo$/i })).toBeInTheDocument();
-    expect(screen.getByPlaceholderText(/paste full bdinfo text/i)).toBeInTheDocument();
+    const textarea = screen.getByPlaceholderText(/paste full bdinfo text/i);
+    expect(textarea).toBeInTheDocument();
+    expect(textarea).toHaveClass('p-2.5', 'sm:p-3.5', 'rounded-md');
+    expect(textarea.parentElement?.parentElement).toHaveClass('p-2', 'sm:p-5', 'rounded-lg');
     expect(screen.getByText(/bdinfo example/i)).toBeInTheDocument();
     expect(screen.getByText(/disc title:\s+the amateur 2025/i)).toBeInTheDocument();
   });
