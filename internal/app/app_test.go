@@ -316,3 +316,103 @@ func TestNewKeepsMakeMKVDateOverrideWhenPaidKeyIsUnset(t *testing.T) {
 		t.Fatalf("expected remux manager MakeMKVExpireDate %v, got %v", expireDate, got)
 	}
 }
+
+func TestAppSecurityHardeningAndResolveMutualExclusion(t *testing.T) {
+	inputRoot := t.TempDir()
+	outputRoot := t.TempDir()
+	dataRoot := t.TempDir()
+
+	isoPath := filepath.Join(inputRoot, "Movie.iso")
+	if err := os.WriteFile(isoPath, []byte("iso"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	application, err := New(config.Config{
+		AppPassword:   "strong-test-password-123",
+		InputDir:      inputRoot,
+		OutputDir:     outputRoot,
+		DataDir:       dataRoot,
+		SessionMaxAge: 3600,
+	})
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = application.Close()
+	})
+
+	// 1. Security headers present on /api/session.
+	sessionRec := httptest.NewRecorder()
+	application.Handler.ServeHTTP(sessionRec, httptest.NewRequest(http.MethodGet, "/api/session", nil))
+	if sessionRec.Header().Get("X-Frame-Options") != "DENY" || sessionRec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected security headers on /api/session, got %v", sessionRec.Header())
+	}
+
+	// 2. Cross-origin POST is rejected with 403 before login handler runs.
+	csrfReq := withPassword(httptest.NewRequest(http.MethodPost, "/api/login", nil), `{"password":"strong-test-password-123"}`)
+	csrfReq.Host = "192.168.1.10:8080"
+	csrfReq.Header.Set("Origin", "http://192.168.1.10:9000")
+	csrfRec := httptest.NewRecorder()
+	application.Handler.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("expected cross-origin login POST to fail with 403, got %d", csrfRec.Code)
+	}
+
+	// 3. Repeated failed logins trigger 429 rate limiting.
+	for i := 0; i < 5; i++ {
+		badReq := withPassword(httptest.NewRequest(http.MethodPost, "/api/login", nil), `{"password":"wrong"}`)
+		badReq.RemoteAddr = "203.0.113.10:1234"
+		badRec := httptest.NewRecorder()
+		application.Handler.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i+1, badRec.Code)
+		}
+	}
+	lockedReq := withPassword(httptest.NewRequest(http.MethodPost, "/api/login", nil), `{"password":"strong-test-password-123"}`)
+	lockedReq.RemoteAddr = "203.0.113.10:1234"
+	lockedRec := httptest.NewRecorder()
+	application.Handler.ServeHTTP(lockedRec, lockedReq)
+	if lockedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after 5 failures, got %d", lockedRec.Code)
+	}
+
+	// 4. Login from another IP succeeds with SameSite=Strict cookie.
+	loginReq := withPassword(httptest.NewRequest(http.MethodPost, "/api/login", nil), `{"password":"strong-test-password-123"}`)
+	loginReq.RemoteAddr = "203.0.113.11:1234"
+	loginRec := httptest.NewRecorder()
+	application.Handler.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid login, got %d", loginRec.Code)
+	}
+	cookies := loginRec.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("expected SameSiteStrictMode cookie, got %+v", cookies)
+	}
+
+	// 5. Active resolve slot on wired remuxManager rejects concurrent /api/sources/resolve and /api/jobs.
+	releaseResolve, err := application.remuxManager.BeginResolve()
+	if err != nil {
+		t.Fatalf("BeginResolve failed: %v", err)
+	}
+	defer releaseResolve()
+
+	resolveReq := withPassword(httptest.NewRequest(http.MethodPost, "/api/sources/resolve", nil), `{"sourceId":"Movie.iso","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`)
+	for _, c := range cookies {
+		resolveReq.AddCookie(c)
+	}
+	resolveRec := httptest.NewRecorder()
+	application.Handler.ServeHTTP(resolveRec, resolveReq)
+	if resolveRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on /api/sources/resolve during active resolve, got %d: %s", resolveRec.Code, resolveRec.Body.String())
+	}
+
+	jobReq := withPassword(httptest.NewRequest(http.MethodPost, "/api/jobs", nil), `{"sourceId":"Movie.iso","playlistName":"00800.MPLS","outputFilename":"Movie.mkv","video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}}`)
+	for _, c := range cookies {
+		jobReq.AddCookie(c)
+	}
+	jobRec := httptest.NewRecorder()
+	application.Handler.ServeHTTP(jobRec, jobReq)
+	if jobRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on /api/jobs during active resolve, got %d: %s", jobRec.Code, jobRec.Body.String())
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 	"github.com/guowanghushifu/mkv-maker/internal/media"
+	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
 	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
 
@@ -191,6 +192,14 @@ func (h *JobsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			apierror.Write(w, http.StatusBadRequest, "playlist_not_found", "playlist does not exist in selected source")
 			return
 		}
+		if !isPathWithinRoot(h.InputDir, playlistPath) {
+			apierror.Write(w, http.StatusBadRequest, "invalid_source_path", "playlist path is outside input root")
+			return
+		}
+		if openPath, openErr := guiserver.ResolveOpenFilePath(source.Path); openErr == nil && !isPathWithinRoot(h.InputDir, openPath) {
+			apierror.Write(w, http.StatusBadRequest, "invalid_source_path", "source open path is outside input root")
+			return
+		}
 		draftSourcePath = playlistPath
 	}
 
@@ -251,6 +260,8 @@ func (h *JobsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, remux.ErrTaskAlreadyRunning):
 			apierror.Write(w, http.StatusConflict, "task_already_running", "task already running")
+		case errors.Is(err, remux.ErrResolveInProgress):
+			apierror.Write(w, http.StatusConflict, "resolve_in_progress", "source resolve is already in progress")
 		case errors.Is(err, remux.ErrInvalidDraft):
 			apierror.Write(w, http.StatusBadRequest, "invalid_job_request", err.Error())
 		default:

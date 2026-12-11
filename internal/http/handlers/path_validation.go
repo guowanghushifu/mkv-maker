@@ -60,19 +60,15 @@ func resolvePathForContainment(path string, mustExist bool) (string, error) {
 		return filepath.EvalSymlinks(absPath)
 	}
 
-	dir := absPath
-	if info, err := os.Stat(absPath); err == nil && info.IsDir() {
-		dir = absPath
-	} else {
-		dir = filepath.Dir(absPath)
-	}
-
-	resolvedDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
+	if _, err := os.Lstat(absPath); err == nil {
+		return filepath.EvalSymlinks(absPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if dir == absPath {
-		return resolvedDir, nil
+
+	resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(absPath))
+	if err != nil {
+		return "", err
 	}
 	return filepath.Join(resolvedDir, filepath.Base(absPath)), nil
 }

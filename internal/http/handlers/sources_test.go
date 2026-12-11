@@ -16,6 +16,7 @@ import (
 	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 	"github.com/guowanghushifu/mkv-maker/internal/media"
 	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
+	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
 
 type stubSourceScanner struct {
@@ -703,6 +704,7 @@ func TestSourcesHandlerResolveRejectsMissingPlaylist(t *testing.T) {
 
 	reqBody := `{"sourceId":"NoPlaylistDisc","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Resolve(w, req)
 
@@ -743,6 +745,7 @@ func TestSourcesHandlerResolveFindsPlaylistCaseInsensitively(t *testing.T) {
 
 	reqBody := `{"sourceId":"CaseDisc","rawText":"PLAYLIST REPORT:\nName: 00003.MPLS"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Resolve(w, req)
 
@@ -785,6 +788,7 @@ func TestSourcesHandlerResolveRejectsUnknownSource(t *testing.T) {
 
 	reqBody := `{"sourceId":"Missing","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Resolve(w, req)
 
@@ -1241,6 +1245,7 @@ func TestSourcesHandlerResolveWarningsAndDVUpgrade(t *testing.T) {
 		}, "\n")
 		body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": raw})
 		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.Resolve(w, req)
 
@@ -1310,6 +1315,7 @@ func TestSourcesHandlerResolveWarningsAndDVUpgrade(t *testing.T) {
 		raw := "PLAYLIST REPORT:\nName: 00001.MPLS\nVIDEO:\nMPEG-H HEVC Video  30000 kbps  1080i / 29.970 fps\nAUDIO:\nLPCM Audio  English  2.0"
 		body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": raw})
 		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.Resolve(w, req)
 
@@ -1357,6 +1363,7 @@ func TestSourcesHandlerResolveWarningsAndDVUpgrade(t *testing.T) {
 		raw := "PLAYLIST REPORT:\nName: 00002.MPLS\nVIDEO:\nMPEG-H HEVC Video  60000 kbps  2160p / 23.976 fps / Dolby Vision\nAUDIO:\nDolby TrueHD Audio  English  7.1"
 		body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": raw})
 		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.Resolve(w, req)
 
@@ -1445,6 +1452,7 @@ func TestSourcesHandlerResolveUsesSourceLookupFastPath(t *testing.T) {
 	raw := "PLAYLIST REPORT:\nName: 00800.MPLS\nAUDIO:\nDolby TrueHD Audio  English  7.1 / English Main"
 	body, _ := json.Marshal(map[string]string{"sourceId": "Movie", "rawText": raw})
 	req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Resolve(w, req)
 
@@ -1636,6 +1644,7 @@ func TestSourcesHandlerResolveVideoDefaultNameAndDVProfile(t *testing.T) {
 
 			body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": tc.rawBDInfo})
 			req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			h.Resolve(w, req)
 
@@ -1722,6 +1731,7 @@ func TestSourcesHandlerResolveExtractsMovieTitleUpToYear(t *testing.T) {
 
 			body, _ := json.Marshal(map[string]string{"sourceId": sourceID, "rawText": tc.rawBDInfo})
 			req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			h.Resolve(w, req)
 
@@ -1741,4 +1751,185 @@ func TestSourcesHandlerResolveExtractsMovieTitleUpToYear(t *testing.T) {
 			}
 		})
 	}
+}
+
+type blockingPlaylistInspector struct {
+	started chan struct{}
+	release chan struct{}
+	called  int
+}
+
+func (b *blockingPlaylistInspector) Inspect(ctx context.Context, _, _ string) (MakeMKVInspection, error) {
+	b.called++
+	if b.started != nil {
+		select {
+		case <-b.started:
+		default:
+			close(b.started)
+		}
+	}
+	if b.release != nil {
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return MakeMKVInspection{}, ctx.Err()
+		}
+	}
+	return MakeMKVInspection{
+		PlaylistName: "00800.MPLS",
+		Audio:        []resolveTrack{{ID: "A1", Name: "English", Language: "eng", SourceIndex: 0}},
+	}, nil
+}
+
+type stubResolveGate struct {
+	err error
+}
+
+func (g stubResolveGate) BeginResolve() (func(), error) {
+	if g.err != nil {
+		return nil, g.err
+	}
+	return func() {}, nil
+}
+
+func TestSourcesHandlerResolveRejectsWhenTaskAlreadyRunningWithoutInspecting(t *testing.T) {
+	inputRoot := t.TempDir()
+	isoPath := filepath.Join(inputRoot, "Movie.iso")
+	if err := os.WriteFile(isoPath, []byte("iso"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inspector := &blockingPlaylistInspector{}
+	h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+		items: []media.SourceEntry{{ID: "Movie.iso", Name: "Movie", Path: isoPath, Type: media.SourceISO}},
+	}, inspector)
+	h.ResolveGate = stubResolveGate{err: remux.ErrTaskAlreadyRunning}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(`{"sourceId":"Movie.iso","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.Resolve(w, req)
+
+	assertHandlerJSONError(t, w, http.StatusConflict, "task_already_running")
+	if inspector.called != 0 {
+		t.Fatalf("expected Inspector.Inspect not to be called when task is running, got %d calls", inspector.called)
+	}
+}
+
+func TestSourcesHandlerResolveRejectsConcurrentResolveAndReleasesAfterFinish(t *testing.T) {
+	inputRoot := t.TempDir()
+	isoPath := filepath.Join(inputRoot, "Movie.iso")
+	if err := os.WriteFile(isoPath, []byte("iso"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inspector := &blockingPlaylistInspector{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+		items: []media.SourceEntry{{ID: "Movie.iso", Name: "Movie", Path: isoPath, Type: media.SourceISO}},
+	}, inspector)
+
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(`{"sourceId":"Movie.iso","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.Resolve(w, req)
+		firstDone <- w
+	}()
+
+	<-inspector.started
+
+	secondReq := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(`{"sourceId":"Movie.iso","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`))
+	secondReq.Header.Set("Content-Type", "application/json")
+	secondW := httptest.NewRecorder()
+	h.Resolve(secondW, secondReq)
+	assertHandlerJSONError(t, secondW, http.StatusConflict, "resolve_in_progress")
+
+	close(inspector.release)
+	firstW := <-firstDone
+	if firstW.Code != http.StatusOK {
+		t.Fatalf("expected first resolve to succeed, got %d: %s", firstW.Code, firstW.Body.String())
+	}
+
+	thirdReq := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(`{"sourceId":"Movie.iso","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`))
+	thirdReq.Header.Set("Content-Type", "application/json")
+	thirdW := httptest.NewRecorder()
+	h.Resolve(thirdW, thirdReq)
+	if thirdW.Code != http.StatusOK {
+		t.Fatalf("expected resolve after completion to succeed, got %d: %s", thirdW.Code, thirdW.Body.String())
+	}
+}
+
+func TestSourcesHandlerResolveRejectsEscapingPlaylistAndOpenPathSymlinks(t *testing.T) {
+	t.Run("rejects playlist symlink outside input root", func(t *testing.T) {
+		inputRoot := t.TempDir()
+		outsideRoot := t.TempDir()
+		outsidePlaylist := filepath.Join(outsideRoot, "00800.MPLS")
+		if err := os.WriteFile(outsidePlaylist, []byte("outside"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		sourcePath := filepath.Join(inputRoot, "Disc")
+		playlistDir := filepath.Join(sourcePath, "BDMV", "PLAYLIST")
+		if err := os.MkdirAll(playlistDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsidePlaylist, filepath.Join(playlistDir, "00800.MPLS")); err != nil {
+			t.Fatal(err)
+		}
+
+		inspector := &blockingPlaylistInspector{}
+		h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+			items: []media.SourceEntry{{ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV}},
+		}, inspector)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(`{"sourceId":"Disc","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.Resolve(w, req)
+
+		assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_source_path")
+		if inspector.called != 0 {
+			t.Fatalf("expected Inspector not to be called for escaping playlist symlink")
+		}
+	})
+
+	t.Run("rejects index.bdmv symlink outside input root", func(t *testing.T) {
+		inputRoot := t.TempDir()
+		outsideRoot := t.TempDir()
+		outsideIndex := filepath.Join(outsideRoot, "index.bdmv")
+		if err := os.WriteFile(outsideIndex, []byte("outside"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		sourcePath := filepath.Join(inputRoot, "Disc")
+		playlistDir := filepath.Join(sourcePath, "BDMV", "PLAYLIST")
+		if err := os.MkdirAll(playlistDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(playlistDir, "00800.MPLS"), []byte("mpls"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideIndex, filepath.Join(sourcePath, "BDMV", "index.bdmv")); err != nil {
+			t.Fatal(err)
+		}
+
+		inspector := &blockingPlaylistInspector{}
+		h := NewSourcesHandler(inputRoot, "/remux", stubSourceScanner{
+			items: []media.SourceEntry{{ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV}},
+		}, inspector)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/sources/resolve", strings.NewReader(`{"sourceId":"Disc","rawText":"PLAYLIST REPORT:\nName: 00800.MPLS"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.Resolve(w, req)
+
+		assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_source_path")
+		if inspector.called != 0 {
+			t.Fatalf("expected Inspector not to be called for escaping index.bdmv symlink")
+		}
+	})
 }

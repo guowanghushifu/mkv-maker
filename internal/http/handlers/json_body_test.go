@@ -12,6 +12,7 @@ import (
 
 func TestDecodeJSONBodyLimitedRejectsOversizedPayload(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(`{"rawText":"`+strings.Repeat("a", 32)+`"}`))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
 	var body struct {
@@ -39,6 +40,7 @@ func TestDecodeJSONBodyLimitedRejectsOversizedPayload(t *testing.T) {
 
 func TestDecodeJSONBodyLimitedRejectsMalformedJSONWithStructuredError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(`{bad`))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
 	var body struct {
@@ -61,5 +63,41 @@ func TestDecodeJSONBodyLimitedRejectsMalformedJSONWithStructuredError(t *testing
 	}
 	if errResp.Error.Code != "invalid_request" || errResp.Error.Message != "invalid request" {
 		t.Fatalf("unexpected error payload %+v", errResp)
+	}
+}
+
+func TestDecodeJSONBodyLimitedEnforcesJSONContentType(t *testing.T) {
+	for _, ct := range []string{"", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(`{"rawText":"ok"}`))
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		w := httptest.NewRecorder()
+		var body struct {
+			RawText string `json:"rawText"`
+		}
+		if decodeJSONBodyLimited(w, req, 1024, &body) {
+			t.Fatalf("expected Content-Type %q to be rejected", ct)
+		}
+		if w.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("Content-Type %q: expected 415, got %d", ct, w.Code)
+		}
+		var errResp apierror.Response
+		if err := json.NewDecoder(w.Body).Decode(&errResp); err != nil {
+			t.Fatalf("decode failed: %v", err)
+		}
+		if errResp.Error.Code != "unsupported_media_type" {
+			t.Fatalf("expected unsupported_media_type, got %+v", errResp)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(`{"rawText":"ok"}`))
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	w := httptest.NewRecorder()
+	var body struct {
+		RawText string `json:"rawText"`
+	}
+	if !decodeJSONBodyLimited(w, req, 1024, &body) || body.RawText != "ok" {
+		t.Fatalf("expected application/json; charset=utf-8 to succeed, got code=%d body=%+v", w.Code, body)
 	}
 }

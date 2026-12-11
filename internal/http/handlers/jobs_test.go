@@ -208,6 +208,7 @@ func TestJobsHandlerCreateRejectsUnknownSourceIDWithNotFound(t *testing.T) {
 		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
@@ -227,6 +228,7 @@ func TestJobsHandlerCreateRejectsInvalidOutputFilename(t *testing.T) {
 			"video":          map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(string(reqBody)))
+		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.Create(w, req)
 
@@ -256,6 +258,7 @@ func TestJobsHandlerCreateRejectsPlaylistTraversal(t *testing.T) {
 			"video":          map[string]any{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(string(reqBody)))
+		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.Create(w, req)
 
@@ -276,6 +279,7 @@ func TestJobsHandlerCreateRejectsNegativeSelectedTrackIndex(t *testing.T) {
 		"audio":[{"id":"A1","sourceIndex":-1,"name":"Eng","language":"eng","selected":true}]
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
@@ -308,6 +312,7 @@ func TestJobsHandlerCreateRejectsSymlinkLeafInOutputPath(t *testing.T) {
 		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
@@ -352,6 +357,7 @@ func TestJobsHandlerCreateAllowsExistingOutputFile(t *testing.T) {
 		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
@@ -377,6 +383,7 @@ func TestJobsHandlerCreateAllowsExistingOutputFile(t *testing.T) {
 		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	overwriteReq := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(overwriteBody))
+	overwriteReq.Header.Set("Content-Type", "application/json")
 	overwriteW := httptest.NewRecorder()
 	h.Create(overwriteW, overwriteReq)
 
@@ -422,6 +429,7 @@ func TestJobsHandlerCreateAcceptsLowercasePlaylistFileOnDisk(t *testing.T) {
 		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
@@ -456,6 +464,7 @@ func TestJobsHandlerCreateMapsInvalidDraftToBadRequest(t *testing.T) {
 		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
@@ -488,10 +497,115 @@ func TestJobsHandlerCreateReturnsConflictWhenTaskRunning(t *testing.T) {
 		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
 	assertHandlerJSONError(t, w, http.StatusConflict, "task_already_running")
+}
+
+func TestJobsHandlerCreateReturnsConflictWhenResolveInProgress(t *testing.T) {
+	inputRoot := t.TempDir()
+	sourcePath := filepath.Join(inputRoot, "Nightcrawler", "BDMV")
+	if err := os.MkdirAll(filepath.Join(sourcePath, "PLAYLIST"), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sourcePath, "PLAYLIST", "00800.MPLS"), []byte("playlist"), 0o644); err != nil {
+		t.Fatalf("write file failed: %v", err)
+	}
+	outputRoot := t.TempDir()
+	manager := &stubTasksManager{
+		startFn: func(remux.StartRequest) (remux.Task, error) {
+			return remux.Task{}, remux.ErrResolveInProgress
+		},
+	}
+
+	h := NewJobsHandler(manager, inputRoot, outputRoot, stubSourceScanner{items: []media.SourceEntry{{
+		ID: "Nightcrawler", Name: "Nightcrawler Disc", Path: sourcePath, Type: media.SourceBDMV,
+	}}})
+	reqBody := `{
+		"sourceId":"Nightcrawler",
+		"playlistName":"00800.MPLS",
+		"outputFilename":"Nightcrawler.mkv",
+		"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.Create(w, req)
+
+	assertHandlerJSONError(t, w, http.StatusConflict, "resolve_in_progress")
+}
+
+func TestJobsHandlerCreateRejectsEscapingPlaylistAndOpenPathSymlinks(t *testing.T) {
+	t.Run("rejects playlist symlink outside input root", func(t *testing.T) {
+		inputRoot := t.TempDir()
+		outsideRoot := t.TempDir()
+		outsidePlaylist := filepath.Join(outsideRoot, "00800.MPLS")
+		if err := os.WriteFile(outsidePlaylist, []byte("outside"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		sourcePath := filepath.Join(inputRoot, "Disc")
+		playlistDir := filepath.Join(sourcePath, "BDMV", "PLAYLIST")
+		if err := os.MkdirAll(playlistDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsidePlaylist, filepath.Join(playlistDir, "00800.MPLS")); err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewJobsHandler(&stubTasksManager{}, inputRoot, t.TempDir(), stubSourceScanner{items: []media.SourceEntry{{
+			ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV,
+		}}})
+		req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(`{
+			"sourceId":"Disc",
+			"playlistName":"00800.MPLS",
+			"outputFilename":"Disc.mkv",
+			"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
+		}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.Create(w, req)
+
+		assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_source_path")
+	})
+
+	t.Run("rejects index.bdmv symlink outside input root", func(t *testing.T) {
+		inputRoot := t.TempDir()
+		outsideRoot := t.TempDir()
+		outsideIndex := filepath.Join(outsideRoot, "index.bdmv")
+		if err := os.WriteFile(outsideIndex, []byte("outside"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		sourcePath := filepath.Join(inputRoot, "Disc")
+		playlistDir := filepath.Join(sourcePath, "BDMV", "PLAYLIST")
+		if err := os.MkdirAll(playlistDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(playlistDir, "00800.MPLS"), []byte("mpls"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideIndex, filepath.Join(sourcePath, "BDMV", "index.bdmv")); err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewJobsHandler(&stubTasksManager{}, inputRoot, t.TempDir(), stubSourceScanner{items: []media.SourceEntry{{
+			ID: "Disc", Name: "Disc", Path: sourcePath, Type: media.SourceBDMV,
+		}}})
+		req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(`{
+			"sourceId":"Disc",
+			"playlistName":"00800.MPLS",
+			"outputFilename":"Disc.mkv",
+			"video":{"name":"Main Video","codec":"HEVC","resolution":"2160p"}
+		}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.Create(w, req)
+
+		assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_source_path")
+	})
 }
 
 func TestJobsHandlerCurrentReturnsEmptySnapshotWhenIdle(t *testing.T) {
@@ -667,6 +781,7 @@ func TestJobsHandlerCreateRejectsInvalidOutputFilenames(t *testing.T) {
 			"video":          map[string]string{"name": "Main Video", "codec": "HEVC", "resolution": "2160p"},
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.Create(w, req)
 		assertHandlerJSONError(t, w, http.StatusBadRequest, "invalid_output_filename")
@@ -707,6 +822,7 @@ func TestJobsHandlerCreateRejectsDuplicateSelectedSourceIndex(t *testing.T) {
 			{"id":"A2","sourceIndex":1,"name":"Eng2","language":"eng","selected":true,"default":false}
 		]
 	}`))
+	dupAudioReq.Header.Set("Content-Type", "application/json")
 	dupAudioW := httptest.NewRecorder()
 	h.Create(dupAudioW, dupAudioReq)
 	assertHandlerJSONError(t, dupAudioW, http.StatusBadRequest, "invalid_track_index")
@@ -721,6 +837,7 @@ func TestJobsHandlerCreateRejectsDuplicateSelectedSourceIndex(t *testing.T) {
 			{"id":"S2","sourceIndex":0,"name":"Chi2","language":"chi","selected":true,"default":false}
 		]
 	}`))
+	dupSubReq.Header.Set("Content-Type", "application/json")
 	dupSubW := httptest.NewRecorder()
 	h.Create(dupSubW, dupSubReq)
 	assertHandlerJSONError(t, dupSubW, http.StatusBadRequest, "invalid_track_index")
@@ -735,6 +852,7 @@ func TestJobsHandlerCreateRejectsDuplicateSelectedSourceIndex(t *testing.T) {
 			{"id":"A2","sourceIndex":1,"name":"MutedDup","language":"eng","selected":false,"default":false}
 		]
 	}`))
+	unselectedDupReq.Header.Set("Content-Type", "application/json")
 	unselectedDupW := httptest.NewRecorder()
 	h.Create(unselectedDupW, unselectedDupReq)
 	if unselectedDupW.Code != http.StatusAccepted {

@@ -510,3 +510,63 @@ func TestScannerLookupResolvesValidEntriesAndRejectsInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestScannerSkipsExternalSymlinksInScanAndLookup(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	// Valid in-root ISO
+	validISO := filepath.Join(root, "Valid.iso")
+	if err := os.WriteFile(validISO, []byte("iso"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Escaping ISO symlink
+	outsideISO := filepath.Join(outside, "Secret.iso")
+	if err := os.WriteFile(outsideISO, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideISO, filepath.Join(root, "EscapeISO.iso")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Escaping directory symlink containing a BDMV tree
+	outsideDisc := filepath.Join(outside, "OutsideDisc")
+	if err := os.MkdirAll(filepath.Join(outsideDisc, "BDMV", "PLAYLIST"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDisc, "BDMV", "index.bdmv"), []byte("idx"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDisc, filepath.Join(root, "EscapeDir")); err != nil {
+		t.Fatal(err)
+	}
+
+	// In-root disc dir whose BDMV/index.bdmv or BDMV/PLAYLIST points outside root
+	trapDisc := filepath.Join(root, "TrapDisc")
+	if err := os.MkdirAll(filepath.Join(trapDisc, "BDMV"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideIndex := filepath.Join(outside, "index.bdmv")
+	if err := os.WriteFile(outsideIndex, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideIndex, filepath.Join(trapDisc, "BDMV", "index.bdmv")); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := NewScanner()
+	items, err := scanner.Scan(root)
+	if err != nil {
+		t.Fatalf("Scan returned error: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != "Valid.iso" {
+		t.Fatalf("expected only Valid.iso when escaping symlinks exist, got %+v", items)
+	}
+
+	for _, id := range []string{"EscapeISO.iso", "EscapeDir", "TrapDisc"} {
+		if got, ok, err := scanner.Lookup(root, id); err != nil || ok {
+			t.Fatalf("expected Lookup(%q) to reject escaping symlink, got (%+v, %v, %v)", id, got, ok, err)
+		}
+	}
+}

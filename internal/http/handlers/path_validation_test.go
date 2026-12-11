@@ -47,3 +47,32 @@ func TestValidateNewOutputPathWithinRootHandlesExistingRegularFile(t *testing.T)
 		t.Fatalf("expected existing regular output file to be allowed when allowOverwrite=true, got %v", err)
 	}
 }
+
+func TestIsPathWithinRootChecksExistingLeafSymlinks(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	outsideFile := filepath.Join(outside, "secret.iso")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(root, "escape.iso")
+	if err := os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	if isPathWithinRoot(root, escapeLink) {
+		t.Fatalf("expected existing leaf symlink pointing outside root (%s) to be rejected", escapeLink)
+	}
+
+	insideFile := filepath.Join(root, "real.iso")
+	if err := os.WriteFile(insideFile, []byte("inside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	insideLink := filepath.Join(root, "alias.iso")
+	if err := os.Symlink(insideFile, insideLink); err != nil {
+		t.Fatal(err)
+	}
+	if !isPathWithinRoot(root, insideLink) {
+		t.Fatalf("expected existing leaf symlink pointing inside root (%s) to be allowed", insideLink)
+	}
+}

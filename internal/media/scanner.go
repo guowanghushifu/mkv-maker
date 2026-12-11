@@ -35,7 +35,12 @@ func NewScanner() *Scanner {
 }
 
 func (s *Scanner) Scan(root string) ([]SourceEntry, error) {
-	if isBDMVRoot(root) {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+
+	if isBDMVRootWithinRoot(realRoot, root) {
 		info, err := os.Stat(root)
 		if err != nil {
 			return nil, err
@@ -57,7 +62,7 @@ func (s *Scanner) Scan(root string) ([]SourceEntry, error) {
 
 	var out []SourceEntry
 	visited := make(map[string]struct{})
-	if err := s.scanDir(root, root, true, visited, &out); err != nil {
+	if err := s.scanDir(root, realRoot, root, true, visited, &out); err != nil {
 		return nil, err
 	}
 
@@ -95,7 +100,12 @@ func (s *Scanner) Lookup(root, id string) (SourceEntry, bool, error) {
 		return SourceEntry{}, false, nil
 	}
 
-	if isBDMVRoot(root) {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return SourceEntry{}, false, err
+	}
+
+	if isBDMVRootWithinRoot(realRoot, root) {
 		rootName := filepath.Base(filepath.Clean(root))
 		if cleanedRel == rootName {
 			info, err := os.Stat(root)
@@ -124,10 +134,6 @@ func (s *Scanner) Lookup(root, id string) (SourceEntry, bool, error) {
 		return SourceEntry{}, false, err
 	}
 
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return SourceEntry{}, false, err
-	}
 	realCandidate, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -135,14 +141,13 @@ func (s *Scanner) Lookup(root, id string) (SourceEntry, bool, error) {
 		}
 		return SourceEntry{}, false, err
 	}
-	rel, err := filepath.Rel(realRoot, realCandidate)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !isRelContained(realRoot, realCandidate) {
 		return SourceEntry{}, false, nil
 	}
 
 	canonicalID := filepath.ToSlash(cleanedRel)
 	if info.IsDir() {
-		if !isBDMVRoot(candidate) {
+		if !isBDMVRootWithinRoot(realRoot, candidate) {
 			return SourceEntry{}, false, nil
 		}
 		return SourceEntry{
@@ -168,13 +173,17 @@ func (s *Scanner) Lookup(root, id string) (SourceEntry, bool, error) {
 	return SourceEntry{}, false, nil
 }
 
-func (s *Scanner) scanDir(root, dir string, isRoot bool, visited map[string]struct{}, out *[]SourceEntry) error {
+func (s *Scanner) scanDir(root, realRoot, dir string, isRoot bool, visited map[string]struct{}, out *[]SourceEntry) error {
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		if isRoot {
 			return err
 		}
 		log.Printf("scanner: skipping directory %s: %v", dir, err)
+		return nil
+	}
+	if !isRoot && !isRelContained(realRoot, realDir) {
+		log.Printf("scanner: skipping directory outside input root %s -> %s", dir, realDir)
 		return nil
 	}
 	if _, seen := visited[realDir]; seen {
@@ -193,6 +202,10 @@ func (s *Scanner) scanDir(root, dir string, isRoot bool, visited map[string]stru
 
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
+		if entry.Type()&os.ModeSymlink != 0 && !isPathWithinRealRoot(realRoot, path) {
+			log.Printf("scanner: skipping symlink outside input root %s", path)
+			continue
+		}
 		isDir, info, ok := inspectDirEntry(path, entry)
 		if !ok {
 			continue
@@ -200,6 +213,10 @@ func (s *Scanner) scanDir(root, dir string, isRoot bool, visited map[string]stru
 
 		if isDir {
 			if isBDMVRoot(path) {
+				if !isBDMVRootWithinRoot(realRoot, path) {
+					log.Printf("scanner: skipping BDMV directory with external symlink target %s", path)
+					continue
+				}
 				realDiscDir, err := filepath.EvalSymlinks(path)
 				if err == nil {
 					if _, seen := visited[realDiscDir]; seen {
@@ -222,7 +239,7 @@ func (s *Scanner) scanDir(root, dir string, isRoot bool, visited map[string]stru
 				})
 				continue
 			}
-			if err := s.scanDir(root, path, false, visited, out); err != nil {
+			if err := s.scanDir(root, realRoot, path, false, visited, out); err != nil {
 				return err
 			}
 			continue
@@ -306,21 +323,71 @@ func findChildDirCaseInsensitive(parent, target string) (string, bool) {
 	return "", false
 }
 
-func hasChildFileCaseInsensitive(parent, target string) bool {
-	entries, err := os.ReadDir(parent)
+func isBDMVRootWithinRoot(realRoot, path string) bool {
+	bdmvDir, ok := findChildDirCaseInsensitive(path, "BDMV")
+	if !ok || !isPathWithinRealRoot(realRoot, bdmvDir) {
+		return false
+	}
+	hasMarker := false
+	if playlistDir, ok := findChildDirCaseInsensitive(bdmvDir, "PLAYLIST"); ok {
+		if !isPathWithinRealRoot(realRoot, playlistDir) {
+			return false
+		}
+		hasMarker = true
+	}
+	for _, candidate := range []string{"index.bdmv", "INDEX.BDM"} {
+		if filePath, ok := findChildFileCaseInsensitive(bdmvDir, candidate); ok {
+			if !isPathWithinRealRoot(realRoot, filePath) {
+				return false
+			}
+			hasMarker = true
+		}
+	}
+	return hasMarker
+}
+
+func isPathWithinRealRoot(realRoot, candidate string) bool {
+	realTarget, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
 		return false
 	}
+	return isRelContained(realRoot, realTarget)
+}
+
+func isRelContained(realRoot, realTarget string) bool {
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func findChildFileCaseInsensitive(parent, target string) (string, bool) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return "", false
+	}
 	for _, entry := range entries {
 		if strings.EqualFold(entry.Name(), target) {
+			candidate := filepath.Join(parent, entry.Name())
 			if entry.Type()&os.ModeSymlink != 0 {
-				info, err := os.Stat(filepath.Join(parent, entry.Name()))
-				return err == nil && !info.IsDir()
+				info, err := os.Stat(candidate)
+				if err == nil && !info.IsDir() {
+					return candidate, true
+				}
+				return "", false
 			}
-			return !entry.IsDir()
+			if !entry.IsDir() {
+				return candidate, true
+			}
 		}
 	}
-	return false
+	return "", false
+}
+
+func hasChildFileCaseInsensitive(parent, target string) bool {
+	_, ok := findChildFileCaseInsensitive(parent, target)
+	return ok
 }
 
 func isEntryDirOrSymlinkDir(parent string, entry os.DirEntry) bool {

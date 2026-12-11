@@ -22,6 +22,33 @@ var bdmvBackupCandidates = []string{
 	"MOVIEOBJ.BDM",
 }
 
+// ResolveOpenFilePathWithinRoot resolves the MakeMKV open path for sourcePath and
+// ensures both the resolved path and its symlink target remain contained inside root.
+func ResolveOpenFilePathWithinRoot(root, sourcePath string) (string, error) {
+	resolved, err := ResolveOpenFilePath(sourcePath)
+	if err != nil {
+		return "", err
+	}
+
+	trimmedRoot := strings.TrimSpace(root)
+	if trimmedRoot == "" {
+		return "", errors.New("input root is required")
+	}
+	realRoot, err := filepath.EvalSymlinks(trimmedRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve input root %q: %w", trimmedRoot, err)
+	}
+	realTarget, err := filepath.EvalSymlinks(resolved)
+	if err != nil {
+		return "", fmt.Errorf("resolve open path %q: %w", resolved, err)
+	}
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("resolved open path %q escapes input root %q", resolved, trimmedRoot)
+	}
+	return resolved, nil
+}
+
 // ResolveOpenFilePath maps a disc/file source path to the raw path expected by apCallOpenFile
 // without any "file:" or "iso:" URI prefix.
 func ResolveOpenFilePath(sourcePath string) (string, error) {

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -20,6 +21,7 @@ import (
 	mediabdinfo "github.com/guowanghushifu/mkv-maker/internal/media/bdinfo"
 	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
 	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
+	"github.com/guowanghushifu/mkv-maker/internal/remux"
 )
 
 type SourceScanner interface {
@@ -30,11 +32,18 @@ type SourceLookup interface {
 	Lookup(root, id string) (media.SourceEntry, bool, error)
 }
 
+type ResolveGate interface {
+	BeginResolve() (func(), error)
+}
+
 type SourcesHandler struct {
-	InputDir  string
-	OutputDir string
-	Scanner   SourceScanner
-	Inspector PlaylistInspector
+	InputDir    string
+	OutputDir   string
+	Scanner     SourceScanner
+	Inspector   PlaylistInspector
+	ResolveGate ResolveGate
+	resolveMu   sync.Mutex
+	resolving   bool
 }
 
 type resolveSourceRequest struct {
@@ -139,6 +148,24 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBodyLimited(w, r, resolveSourceBodyLimit, &req) {
 		return
 	}
+
+	releaseResolve, err := h.beginResolve()
+	if err != nil {
+		switch {
+		case errors.Is(err, remux.ErrTaskAlreadyRunning):
+			logResolveFailure(req.SourceID, "", "rejected: remux task already running")
+			apierror.Write(w, http.StatusConflict, "task_already_running", "task already running")
+		case errors.Is(err, remux.ErrResolveInProgress):
+			logResolveFailure(req.SourceID, "", "rejected: another source resolve is already in progress")
+			apierror.Write(w, http.StatusConflict, "resolve_in_progress", "source resolve is already in progress")
+		default:
+			logResolveFailure(req.SourceID, "", "failed to acquire resolve gate: %v", err)
+			apierror.Write(w, http.StatusInternalServerError, "resolve_unavailable", "failed to start source resolve")
+		}
+		return
+	}
+	defer releaseResolve()
+
 	sourceID := strings.TrimSpace(req.SourceID)
 	if sourceID == "" {
 		log.Printf("resolve: missing source id in body")
@@ -197,6 +224,16 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			apierror.Write(w, http.StatusInternalServerError, "playlist_validation_failed", "failed to validate playlist")
+			return
+		}
+		if !isPathWithinRoot(h.InputDir, playlistPath) {
+			logResolveFailure(sourceID, playlistName, "playlist path is outside input root path=%s inputRoot=%s", playlistPath, h.InputDir)
+			apierror.Write(w, http.StatusBadRequest, "invalid_source_path", "playlist path is outside input root")
+			return
+		}
+		if openPath, openErr := guiserver.ResolveOpenFilePath(sourcePath); openErr == nil && !isPathWithinRoot(h.InputDir, openPath) {
+			logResolveFailure(sourceID, playlistName, "source open path is outside input root path=%s inputRoot=%s", openPath, h.InputDir)
+			apierror.Write(w, http.StatusBadRequest, "invalid_source_path", "source open path is outside input root")
 			return
 		}
 		playlistRef = playlistPath
@@ -363,6 +400,28 @@ func (h *SourcesHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(encoded)
+}
+
+func (h *SourcesHandler) beginResolve() (func(), error) {
+	if h.ResolveGate != nil {
+		return h.ResolveGate.BeginResolve()
+	}
+
+	h.resolveMu.Lock()
+	defer h.resolveMu.Unlock()
+	if h.resolving {
+		return nil, remux.ErrResolveInProgress
+	}
+	h.resolving = true
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.resolveMu.Lock()
+			h.resolving = false
+			h.resolveMu.Unlock()
+		})
+	}, nil
 }
 
 func bdinfoParseErrorMessage(err error) string {
@@ -535,6 +594,7 @@ const (
 type MakeMKVPlaylistInspector struct {
 	Binary       string
 	HomeDir      string
+	InputDir     string
 	ExpireDate   *time.Time
 	dateOverride makemkv.CommandDateOverride
 }
@@ -563,7 +623,15 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 		override = makemkv.NewCommandDateOverride(i.ExpireDate)
 	}
 
-	openPath, err := guiserver.ResolveOpenFilePath(sourcePath)
+	var (
+		openPath string
+		err      error
+	)
+	if strings.TrimSpace(i.InputDir) != "" {
+		openPath, err = guiserver.ResolveOpenFilePathWithinRoot(i.InputDir, sourcePath)
+	} else {
+		openPath, err = guiserver.ResolveOpenFilePath(sourcePath)
+	}
 	if err != nil {
 		return MakeMKVInspection{}, err
 	}

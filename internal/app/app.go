@@ -37,6 +37,9 @@ func New(cfg config.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(strings.TrimSpace(cfg.AppPassword)) < 12 {
+		log.Printf("WARNING: APP_PASSWORD is shorter than 12 characters; consider using a stronger password")
+	}
 
 	scanner := media.NewScanner()
 
@@ -44,20 +47,25 @@ func New(cfg config.Config) (*App, error) {
 	authHandler := &handlers.AuthHandler{
 		AppPassword:   cfg.AppPassword,
 		Auth:          cookieAuth,
+		Limiter:       handlers.NewLoginRateLimiter(),
 		OutputDir:     cfg.OutputDir,
 		SessionMaxAge: cfg.SessionMaxAge,
 		SessionSecure: cfg.SessionCookieSecure,
 	}
 	makeMKVExpireDate := cfg.EffectiveMakeMKVExpireDate()
-	playlistInspector := handlers.MakeMKVPlaylistInspector{ExpireDate: makeMKVExpireDate}
+	remuxManager := remux.NewManager()
+	remuxManager.SetMakeMKVExpireDate(makeMKVExpireDate)
+	playlistInspector := handlers.MakeMKVPlaylistInspector{
+		InputDir:   cfg.InputDir,
+		ExpireDate: makeMKVExpireDate,
+	}
 	sourcesHandler := handlers.NewSourcesHandler(
 		cfg.InputDir,
 		cfg.OutputDir,
 		scanner,
 		playlistInspector,
 	)
-	remuxManager := remux.NewManager()
-	remuxManager.SetMakeMKVExpireDate(makeMKVExpireDate)
+	sourcesHandler.ResolveGate = remuxManager
 	jobsHandler := handlers.NewJobsHandler(remuxManager, cfg.InputDir, cfg.OutputDir, scanner)
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
@@ -71,7 +79,7 @@ func New(cfg config.Config) (*App, error) {
 		JobsCurrentStop: jobsHandler.StopCurrent,
 	})
 
-	handler := withFrontend(router, filepath.Join("web", "dist"))
+	handler := middleware.SecurityHeaders(withFrontend(router, filepath.Join("web", "dist")))
 
 	return &App{
 		Config:            cfg,

@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
+	"github.com/guowanghushifu/mkv-maker/internal/http/middleware"
 )
 
 type Dependencies struct {
@@ -19,6 +21,13 @@ type Dependencies struct {
 
 func NewRouter(deps Dependencies) http.Handler {
 	r := chi.NewRouter()
+	r.Use(middleware.SecurityHeaders)
+
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apierror.Write(w, http.StatusForbidden, "cross_origin_forbidden", "cross-origin request rejected")
+	}))
+	r.Use(cop.Handler)
 
 	r.Post("/api/login", deps.Login)
 	r.Get("/api/session", deps.Session)

@@ -1,7 +1,8 @@
 #!/bin/sh
+set -eu
 
 usage() {
-    echo "usage: $(basename $0) KEY CONFIG_FILE
+    echo "usage: $(basename "$0") KEY CONFIG_FILE
 
 This script updates the MakeMKV configuration with the provided key.
 
@@ -12,34 +13,68 @@ Arguments:
 "
 }
 
+validate_key() {
+    case "$1" in
+        ""|*[!A-Za-z0-9_@.+~=-]*)
+            return 1
+            ;;
+    esac
+    if [ "${#1}" -lt 8 ] || [ "${#1}" -gt 128 ]; then
+        return 1
+    fi
+    return 0
+}
+
 KEY="${1:-}"
 if [ -z "$KEY" ]; then
-    echo "ERROR: Registration key is missing."
+    echo "ERROR: Registration key is missing." >&2
     usage
+    exit 1
+fi
+
+if ! validate_key "$KEY"; then
+    echo "ERROR: Registration key contains invalid characters or length." >&2
     exit 1
 fi
 
 CONFIG_FILE="${2:-}"
 if [ -z "$CONFIG_FILE" ]; then
-    echo "ERROR: Path to the configuration file is missing."
+    echo "ERROR: Path to the configuration file is missing." >&2
     usage
     exit 1
 fi
 
 if [ ! -f "$CONFIG_FILE" ]; then
-    echo "ERROR: File not found: $CONFIG_FILE."
+    echo "ERROR: File not found: $CONFIG_FILE." >&2
     exit 1
 fi
 
-CUR_KEY="$(sed -n 's|^[ \t]*app_Key[ \t]*=[ \t]*"\(.*\)"[ \t]*$|\1|gp' "$CONFIG_FILE")"
+CUR_KEY="$(awk -F'"' '/^[ \t]*app_Key[ \t]*=[ \t]*"/ { print $2; exit }' "$CONFIG_FILE")"
 
 if [ "$CUR_KEY" != "$KEY" ]; then
     echo "updating registration key..."
-    if grep -q '^app_Key ' "$CONFIG_FILE"; then
-        sed -i "/^[ \t]*app_Key[ \t]*=/c\app_Key = \"$KEY\"" "$CONFIG_FILE"
-    else
-        echo "app_Key = \"$KEY\"" >> "$CONFIG_FILE"
-    fi
+    TMP_OUT="$(mktemp)"
+    trap 'rm -f "$TMP_OUT"' EXIT INT TERM
+    MKV_KEY="$KEY" awk '
+    BEGIN {
+        key = ENVIRON["MKV_KEY"]
+        updated = 0
+    }
+    /^[ \t]*app_Key[ \t]*=/ {
+        if (!updated) {
+            print "app_Key = \"" key "\""
+            updated = 1
+        }
+        next
+    }
+    { print }
+    END {
+        if (!updated) {
+            print "app_Key = \"" key "\""
+        }
+    }
+    ' "$CONFIG_FILE" > "$TMP_OUT"
+    cat "$TMP_OUT" > "$CONFIG_FILE"
 else
     echo "registration key already up-to-date."
 fi

@@ -1,7 +1,8 @@
 #!/bin/sh
+set -eu
 
 usage() {
-    echo "usage: $(basename $0) CONFIG_FILE
+    echo "usage: $(basename "$0") CONFIG_FILE
 
 This script fetches the latest beta key and updates the MakeMKV configuration if
 needed. When MAKEMKV_PAID_KEY is set, that key is written directly without
@@ -13,15 +14,27 @@ Arguments:
 "
 }
 
+validate_key() {
+    case "$1" in
+        ""|*[!A-Za-z0-9_@.+~=-]*)
+            return 1
+            ;;
+    esac
+    if [ "${#1}" -lt 8 ] || [ "${#1}" -gt 128 ]; then
+        return 1
+    fi
+    return 0
+}
+
 CONFIG_FILE="${1:-}"
 if [ -z "$CONFIG_FILE" ]; then
-    echo "ERROR: Path to the configuration file missing."
+    echo "ERROR: Path to the configuration file missing." >&2
     usage
     exit 1
 fi
 
 if [ ! -f "$CONFIG_FILE" ]; then
-    echo "ERROR: File not found: $CONFIG_FILE."
+    echo "ERROR: File not found: $CONFIG_FILE." >&2
     exit 1
 fi
 
@@ -33,25 +46,27 @@ fi
 
 PAID_KEY="$(printf '%s' "${MAKEMKV_PAID_KEY:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 if [ -n "$PAID_KEY" ]; then
+    if ! validate_key "$PAID_KEY"; then
+        echo "ERROR: MAKEMKV_PAID_KEY contains invalid characters or length." >&2
+        exit 1
+    fi
     echo "Using MAKEMKV_PAID_KEY from environment; skipping beta key lookup."
     "$SET_KEY_BIN" "$PAID_KEY" "$CONFIG_FILE"
     exit $?
 fi
 
 TMPFILE="$(mktemp)"
-wget --timeout 10 -qO "$TMPFILE" 'https://forum.makemkv.com/forum/viewtopic.php?f=5&t=1053'
-if [ "$?" -ne 0 ]; then
-    echo "ERROR: Failed to fetch download key."
+trap 'rm -f "$TMPFILE"' EXIT INT TERM
+if ! wget --timeout 10 -qO "$TMPFILE" 'https://forum.makemkv.com/forum/viewtopic.php?f=5&t=1053'; then
+    echo "ERROR: Failed to fetch download key." >&2
     exit 1
 fi
 
-BETA_KEY="$(sed -n 's|.*<code>\(.*\)</code>.*|\1|gp' $TMPFILE)"
-if [ -z "$BETA_KEY" ]; then
-    echo "ERROR: Failed to extract the beta key."
+BETA_KEY="$(sed -n 's|.*<code>\([A-Za-z0-9_@.+~=-]\{20,128\}\)</code>.*|\1|p' "$TMPFILE" | head -n 1)"
+if [ -z "$BETA_KEY" ] || ! validate_key "$BETA_KEY"; then
+    echo "ERROR: Failed to extract a valid beta key." >&2
     exit 1
 fi
-rm "$TMPFILE"
 
 "$SET_KEY_BIN" "$BETA_KEY" "$CONFIG_FILE"
-
 exit $?

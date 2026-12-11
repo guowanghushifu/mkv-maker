@@ -3,12 +3,20 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
+	"strings"
 
 	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 )
 
 func decodeJSONBodyLimited(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		apierror.Write(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+		return false
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 
 	dec := json.NewDecoder(r.Body)

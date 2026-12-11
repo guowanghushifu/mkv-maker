@@ -139,9 +139,11 @@ type MessageSet = {
   };
   app: {
     loginFailed: string;
+    loginRateLimited: string;
     scanFailed: string;
     bdinfoParseFailed: string;
     currentJobRunning: string;
+    resolveInProgress: string;
     submitFailed: string;
     stopFailed: string;
   };
@@ -289,9 +291,11 @@ export const messages: Record<Locale, MessageSet> = {
     },
     app: {
       loginFailed: '登录失败。',
+      loginRateLimited: '登录失败次数过多，请稍后再试。',
       scanFailed: '片源扫描失败。',
       bdinfoParseFailed: 'BDInfo 解析失败。',
       currentJobRunning: '已有转封装任务在运行，请等待其完成。',
+      resolveInProgress: '当前已有轨道解析正在进行，请稍候。',
       submitFailed: '启动转封装任务失败。',
       stopFailed: '停止转封装任务失败。',
     },
@@ -437,9 +441,11 @@ export const messages: Record<Locale, MessageSet> = {
     },
     app: {
       loginFailed: 'Login failed.',
+      loginRateLimited: 'Too many failed login attempts. Please try again later.',
       scanFailed: 'Source scan failed.',
       bdinfoParseFailed: 'BDInfo parse failed.',
       currentJobRunning: 'A remux is already running. Please wait for it to finish.',
+      resolveInProgress: 'Another track resolution is already in progress. Please wait.',
       submitFailed: 'Failed to start remux job.',
       stopFailed: 'Failed to stop remux job.',
     },

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
+
+	makemkv "github.com/guowanghushifu/mkv-maker/internal/media/makemkv"
 )
 
 const defaultMKVPropEditBinary = "mkvpropedit"
@@ -98,6 +101,7 @@ func (r PropEditRunner) Run(ctx context.Context, mkvPath string, spec PropEditSp
 	}
 
 	cmd := exec.CommandContext(ctx, resolvePropEditBinary(r.Binary), args...)
+	cmd.Env = makemkv.SanitizeProcessEnv(os.Environ())
 	output := &propEditOutputCapture{onOutput: onOutput}
 	cmd.Stdout = output
 	cmd.Stderr = output

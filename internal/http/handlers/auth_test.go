@@ -39,6 +39,7 @@ func TestAuthHandlerLoginSetsSignedCookieAndSessionPayload(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"secret"}`))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.Login(w, req)
 
@@ -61,6 +62,9 @@ func TestAuthHandlerLoginSetsSignedCookieAndSessionPayload(t *testing.T) {
 	if len(cookies) == 0 || cookies[0].Value == "" {
 		t.Fatal("expected signed auth cookie")
 	}
+	if cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("expected SameSiteStrictMode cookie, got %v", cookies[0].SameSite)
+	}
 
 	valid, err := auth.Valid(cookies[0].Value)
 	if err != nil {
@@ -81,6 +85,7 @@ func TestAuthHandlerLoginSetsSecureCookieWhenConfigured(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"secret"}`))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.Login(w, req)
 
@@ -101,6 +106,7 @@ func TestAuthHandlerLoginRejectsWrongPasswordWithJSONError(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"wrong"}`))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.Login(w, req)
 
@@ -228,5 +234,62 @@ func TestAuthHandlerSessionReturnsJSONErrorWhenValidationFails(t *testing.T) {
 	}
 	if errResp.Error.Code != "internal_error" {
 		t.Fatalf("unexpected error payload %+v", errResp)
+	}
+}
+
+func TestAuthHandlerLoginEnforcesRateLimitAndResetsOnSuccess(t *testing.T) {
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	limiter := NewLoginRateLimiter()
+	limiter.now = func() time.Time { return now }
+
+	auth := authpkg.NewCookieAuth("secret", time.Hour)
+	handler := &AuthHandler{
+		AppPassword: "secret",
+		Auth:        auth,
+		Limiter:     limiter,
+	}
+
+	sendLogin := func(remoteAddr, password string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"`+password+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remoteAddr
+		w := httptest.NewRecorder()
+		handler.Login(w, req)
+		return w
+	}
+
+	for i := 0; i < 5; i++ {
+		w := sendLogin("192.168.1.50:1234", "wrong")
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i+1, w.Code)
+		}
+	}
+
+	blocked := sendLogin("192.168.1.50:5678", "secret")
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after 5 failed attempts even with right password, got %d", blocked.Code)
+	}
+	if blocked.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on 429 response")
+	}
+	var errResp apierror.Response
+	if err := json.NewDecoder(blocked.Body).Decode(&errResp); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if errResp.Error.Code != "too_many_requests" {
+		t.Fatalf("expected too_many_requests code, got %+v", errResp)
+	}
+
+	// Another IP is unaffected.
+	otherIP := sendLogin("192.168.1.51:1234", "secret")
+	if otherIP.Code != http.StatusOK {
+		t.Fatalf("expected different IP to succeed, got %d", otherIP.Code)
+	}
+
+	// After cooldown expires, valid login succeeds and resets failure count.
+	now = now.Add(61 * time.Second)
+	recovered := sendLogin("192.168.1.50:9999", "secret")
+	if recovered.Code != http.StatusOK {
+		t.Fatalf("expected login to succeed after cooldown, got %d", recovered.Code)
 	}
 }

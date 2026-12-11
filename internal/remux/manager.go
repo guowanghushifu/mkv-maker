@@ -17,6 +17,7 @@ import (
 var maxTaskLogBytes = 2 << 20
 
 var ErrTaskAlreadyRunning = errors.New("task already running")
+var ErrResolveInProgress = errors.New("source resolve already in progress")
 var ErrTaskNotFound = errors.New("task not found")
 var ErrManagerClosed = errors.New("manager is closed")
 
@@ -63,6 +64,7 @@ type Manager struct {
 	mu                    sync.RWMutex
 	current               *taskState
 	latest                *taskState
+	resolving             bool
 	executor              *JobRunner
 	ctx                   context.Context
 	cancel                context.CancelFunc
@@ -110,6 +112,37 @@ func (m *Manager) MakeMKVExpireDate() *time.Time {
 	return m.executor.makeMKVDateOverride.ExpireDate()
 }
 
+// BeginResolve acquires the exclusive MakeMKV operation slot for source resolution.
+// It rejects concurrent resolves or resolves started while a remux task is running.
+func (m *Manager) BeginResolve() (func(), error) {
+	if m == nil {
+		return func() {}, nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.closed {
+		return nil, ErrManagerClosed
+	}
+	if m.current != nil {
+		return nil, ErrTaskAlreadyRunning
+	}
+	if m.resolving {
+		return nil, ErrResolveInProgress
+	}
+
+	m.resolving = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			m.resolving = false
+			m.mu.Unlock()
+		})
+	}, nil
+}
+
 func (m *Manager) Start(req StartRequest) (Task, error) {
 	if m == nil {
 		return Task{}, ErrTaskNotFound
@@ -123,6 +156,10 @@ func (m *Manager) Start(req StartRequest) (Task, error) {
 	if m.current != nil {
 		m.mu.Unlock()
 		return Task{}, ErrTaskAlreadyRunning
+	}
+	if m.resolving {
+		m.mu.Unlock()
+		return Task{}, ErrResolveInProgress
 	}
 
 	id, err := generateTaskID()

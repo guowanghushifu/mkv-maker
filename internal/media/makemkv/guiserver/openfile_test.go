@@ -97,3 +97,42 @@ func TestResolveOpenFilePathErrors(t *testing.T) {
 		t.Fatalf("expected os.ErrNotExist for missing BDMV dir, got %v", err)
 	}
 }
+
+func TestResolveOpenFilePathWithinRootRejectsSymlinkEscape(t *testing.T) {
+	inputRoot := t.TempDir()
+	outsideRoot := t.TempDir()
+
+	outsideIndex := filepath.Join(outsideRoot, "index.bdmv")
+	if err := os.WriteFile(outsideIndex, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	discDir := filepath.Join(inputRoot, "Disc")
+	if err := os.MkdirAll(filepath.Join(discDir, "BDMV"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideIndex, filepath.Join(discDir, "BDMV", "index.bdmv")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ResolveOpenFilePathWithinRoot(inputRoot, discDir); err == nil {
+		t.Fatal("expected ResolveOpenFilePathWithinRoot to reject escaping index.bdmv symlink")
+	}
+
+	// Valid in-root BDMV resolves cleanly.
+	safeDisc := filepath.Join(inputRoot, "SafeDisc")
+	if err := os.MkdirAll(filepath.Join(safeDisc, "BDMV"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	safeIndex := filepath.Join(safeDisc, "BDMV", "index.bdmv")
+	if err := os.WriteFile(safeIndex, []byte("safe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveOpenFilePathWithinRoot(inputRoot, safeDisc)
+	if err != nil {
+		t.Fatalf("expected in-root ResolveOpenFilePathWithinRoot to succeed, got %v", err)
+	}
+	if got != safeIndex {
+		t.Fatalf("got %q, want %q", got, safeIndex)
+	}
+}

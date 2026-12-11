@@ -3,7 +3,9 @@ package handlers
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"math"
 	"net/http"
+	"strconv"
 
 	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 	"github.com/guowanghushifu/mkv-maker/internal/http/middleware"
@@ -17,6 +19,7 @@ type TokenManager interface {
 type AuthHandler struct {
 	AppPassword   string
 	Auth          TokenManager
+	Limiter       *LoginRateLimiter
 	OutputDir     string
 	SessionMaxAge int
 	SessionSecure bool
@@ -39,14 +42,30 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clientIP := clientIPFromRequest(r)
+	if h.Limiter != nil {
+		if allowed, retryAfter := h.Limiter.Allow(clientIP); !allowed {
+			seconds := max(1, int(math.Ceil(retryAfter.Seconds())))
+			w.Header().Set("Retry-After", strconv.Itoa(seconds))
+			apierror.Write(w, http.StatusTooManyRequests, "too_many_requests", "too many failed login attempts, please try again later")
+			return
+		}
+	}
+
 	var req loginRequest
 	if !decodeJSONBodyLimited(w, r, loginBodyLimit, &req) {
 		return
 	}
 
 	if subtle.ConstantTimeCompare([]byte(req.Password), []byte(h.AppPassword)) != 1 {
+		if h.Limiter != nil {
+			h.Limiter.RecordFailure(clientIP)
+		}
 		apierror.Write(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return
+	}
+	if h.Limiter != nil {
+		h.Limiter.RecordSuccess(clientIP)
 	}
 
 	if h.Auth == nil {
@@ -67,7 +86,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		Secure:   h.SessionSecure,
 		MaxAge:   h.SessionMaxAge,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: http.SameSiteStrictMode,
 	})
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(sessionResponse{

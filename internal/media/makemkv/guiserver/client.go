@@ -142,7 +142,9 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 
 	cmd := exec.Command(cfg.Binary, "guiserver", ABIVersion+"+std")
 	if cfg.HomeDir != "" {
-		cmd.Env = withEnvVar(os.Environ(), "HOME", cfg.HomeDir)
+		cmd.Env = makemkv.SanitizeProcessEnv(os.Environ(), "HOME="+cfg.HomeDir)
+	} else {
+		cmd.Env = makemkv.SanitizeProcessEnv(os.Environ())
 	}
 
 	stdin, err := cmd.StdinPipe()
@@ -1389,18 +1391,6 @@ func (c *Client) abortTransport() {
 	if c.stdout != nil {
 		_ = c.stdout.Close()
 	}
-}
-
-func withEnvVar(environ []string, key, value string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(environ)+1)
-	for _, entry := range environ {
-		if strings.HasPrefix(entry, prefix) {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return append(out, prefix+value)
 }
 
 func argAt(args []uint32, idx int) uint32 {

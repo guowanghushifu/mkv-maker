@@ -543,7 +543,9 @@ describe('App', () => {
 
   it('stays on the review step after a refresh when a remux is already running', async () => {
     installFetchMock({
-      currentJob: {
+      currentJob: null,
+      currentLog: '[2026-03-29T12:00:00Z] remux started',
+      submittedJob: {
         id: 'job-123',
         sourceName: 'Nightcrawler Disc',
         outputName: expectedDefaultFilename,
@@ -552,11 +554,12 @@ describe('App', () => {
         createdAt: '2026-03-29T12:00:00Z',
         status: 'running',
       },
-      currentLog: '[2026-03-29T12:00:00Z] remux started',
+      submitStatus: 202,
     });
     const view = render(<App />);
 
     await goToReviewStep();
+    fireEvent.click(screen.getByRole('button', { name: /start remux/i }));
     await screen.findByText(/current task/i);
 
     view.unmount();
@@ -774,8 +777,8 @@ describe('App', () => {
     expect(screen.getByText(/--output/i)).toBeInTheDocument();
   });
 
-  it('disables start remux while a current task is already running', async () => {
-    installFetchMock({
+  it('blocks BDInfo submission with conflict message when a remux task is already running', async () => {
+    const fetchMock = installFetchMock({
       currentJob: {
         id: 'job-123',
         sourceName: 'Nightcrawler Disc',
@@ -789,7 +792,52 @@ describe('App', () => {
     });
     render(<App />);
 
-    await goToReviewStep();
+    await goToBDInfoStep();
+    fireEvent.change(screen.getByPlaceholderText(/paste full bdinfo text/i), {
+      target: { value: 'PLAYLIST REPORT' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    expect(await screen.findByText(/a remux is already running/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /^bdinfo$/i })).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([input]) => new URL(String(input), 'http://localhost').pathname === '/api/sources/resolve')
+    ).toBe(false);
+  });
+
+  it('disables start remux while a current task is already running', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'review',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo,
+        draft,
+        filenamePreview: expectedDefaultFilename,
+        outputFilename: expectedDefaultFilename,
+        filenameEdited: false,
+        currentJobId: 'job-123',
+      })
+    );
+    installFetchMock({
+      authenticated: true,
+      currentJob: {
+        id: 'job-123',
+        sourceName: 'Nightcrawler Disc',
+        outputName: expectedDefaultFilename,
+        outputPath: `/remux/${expectedDefaultFilename}`,
+        playlistName: '00800.MPLS',
+        createdAt: '2026-03-29T12:00:00Z',
+        status: 'running',
+      },
+      currentLog: '[2026-03-29T12:00:00Z] remux started',
+    });
+    render(<App />);
+
+    await screen.findByRole('heading', { name: /review & remux/i });
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /start remux/i })).toBeDisabled();
       expect(screen.getByRole('button', { name: /start next remux/i })).toBeDisabled();
@@ -797,7 +845,9 @@ describe('App', () => {
   });
 
   it('hydrates running current task snapshot with command preview and progress', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
     installFetchMock({
+      authenticated: true,
       currentJob: {
         id: 'job-123',
         sourceName: 'Nightcrawler Disc',
@@ -813,7 +863,7 @@ describe('App', () => {
     });
     render(<App />);
 
-    await goToReviewStep();
+    fireEvent.click(await screen.findByRole('button', { name: /view active job/i }));
 
     await screen.findByText(/current task/i);
     expect(await screen.findByText('7%')).toBeInTheDocument();

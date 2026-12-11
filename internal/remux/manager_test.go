@@ -1046,6 +1046,74 @@ func TestManagerCurrentSnapshotCapsRollingLogBufferAndResetsStaleOffset(t *testi
 	}
 }
 
+func TestManagerResolveAndStartMutualExclusion(t *testing.T) {
+	outputPath := filepath.Join(t.TempDir(), "Nightcrawler.mkv")
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	manager := newDirectTestManager(func(ctx context.Context, draft Draft, workDir string, _ func(string), _ func(int)) (guiserver.ApplyResult, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return guiserver.ApplyResult{}, ctx.Err()
+		}
+		if err := writeSuccessfulDirectMKV(workDir, draft); err != nil {
+			return guiserver.ApplyResult{}, err
+		}
+		return guiserver.ApplyResult{}, nil
+	})
+	defer manager.Close()
+
+	// 1. Active resolve blocks concurrent BeginResolve and Start.
+	releaseResolve, err := manager.BeginResolve()
+	if err != nil {
+		t.Fatalf("first BeginResolve returned error: %v", err)
+	}
+	if _, err := manager.BeginResolve(); !errors.Is(err, ErrResolveInProgress) {
+		t.Fatalf("expected ErrResolveInProgress on concurrent BeginResolve, got %v", err)
+	}
+	if _, err := manager.Start(StartRequest{
+		SourceName:   "Nightcrawler Disc",
+		OutputName:   "Nightcrawler.mkv",
+		OutputPath:   outputPath,
+		PlaylistName: "00800.MPLS",
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+	}); !errors.Is(err, ErrResolveInProgress) {
+		t.Fatalf("expected ErrResolveInProgress when starting job during resolve, got %v", err)
+	}
+
+	// Idempotent release unlocks Start and subsequent BeginResolve.
+	releaseResolve()
+	releaseResolve()
+
+	// 2. Running remux blocks BeginResolve.
+	if _, err := manager.Start(StartRequest{
+		SourceName:   "Nightcrawler Disc",
+		OutputName:   "Nightcrawler.mkv",
+		OutputPath:   outputPath,
+		PlaylistName: "00800.MPLS",
+		Draft:        validTestDraft("/bd_input/Nightcrawler", "00800.MPLS", outputPath),
+	}); err != nil {
+		t.Fatalf("Start after releaseResolve failed: %v", err)
+	}
+	<-started
+
+	if _, err := manager.BeginResolve(); !errors.Is(err, ErrTaskAlreadyRunning) {
+		t.Fatalf("expected ErrTaskAlreadyRunning on BeginResolve while job running, got %v", err)
+	}
+
+	close(release)
+	waitForTerminalTask(t, manager)
+
+	// 3. After remux completes, BeginResolve succeeds again.
+	releaseAfter, err := manager.BeginResolve()
+	if err != nil {
+		t.Fatalf("expected BeginResolve to succeed after job finish, got %v", err)
+	}
+	releaseAfter()
+}
+
 func waitForTerminalTask(t *testing.T, manager *Manager) Task {
 	t.Helper()
 

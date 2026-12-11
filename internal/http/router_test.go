@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/guowanghushifu/mkv-maker/internal/http/apierror"
 )
 
 func TestPublicRoutesAllowAnonymousRequests(t *testing.T) {
@@ -164,6 +167,73 @@ func TestRemovedLegacyEndpointsReturnNotFoundOrMethodNotAllowed(t *testing.T) {
 			t.Fatalf("removed %s %s: expected 404 or 405, got %d", tc.method, tc.path, res.Code)
 		}
 	}
+}
+
+func TestRouterSetsSecurityHeadersAndEnforcesCrossOriginProtection(t *testing.T) {
+	router := NewRouter(testDependenciesWithAuthBypass(func(deps *Dependencies) {
+		deps.JobsCurrentStop = func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+		}
+		deps.SourcesList = func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+
+	t.Run("rejects cross-site and same-site Sec-Fetch-Site POST requests", func(t *testing.T) {
+		for _, site := range []string{"cross-site", "same-site"} {
+			req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
+			req.Host = "192.168.1.10:38080"
+			req.Header.Set("Sec-Fetch-Site", site)
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+
+			if res.Code != http.StatusForbidden {
+				t.Fatalf("Sec-Fetch-Site=%s: expected 403, got %d", site, res.Code)
+			}
+			var errResp apierror.Response
+			if err := json.NewDecoder(res.Body).Decode(&errResp); err != nil {
+				t.Fatalf("decode failed: %v", err)
+			}
+			if errResp.Error.Code != "cross_origin_forbidden" {
+				t.Fatalf("expected cross_origin_forbidden, got %+v", errResp)
+			}
+			if res.Header().Get("X-Frame-Options") != "DENY" || res.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("expected security headers on rejected response, got %v", res.Header())
+			}
+		}
+	})
+
+	t.Run("rejects Origin with mismatched port on same IP", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
+		req.Host = "192.168.1.10:38080"
+		req.Header.Set("Origin", "http://192.168.1.10:9090")
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+
+		if res.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for mismatched port Origin, got %d", res.Code)
+		}
+	})
+
+	t.Run("allows same-origin POST and safe GET requests", func(t *testing.T) {
+		postReq := httptest.NewRequest(http.MethodPost, "/api/jobs/current/stop", nil)
+		postReq.Host = "192.168.1.10:38080"
+		postReq.Header.Set("Origin", "http://192.168.1.10:38080")
+		postReq.Header.Set("Sec-Fetch-Site", "same-origin")
+		postRes := httptest.NewRecorder()
+		router.ServeHTTP(postRes, postReq)
+		if postRes.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 for same-origin POST, got %d", postRes.Code)
+		}
+
+		getReq := httptest.NewRequest(http.MethodGet, "/api/sources", nil)
+		getReq.Header.Set("Sec-Fetch-Site", "cross-site")
+		getRes := httptest.NewRecorder()
+		router.ServeHTTP(getRes, getReq)
+		if getRes.Code != http.StatusOK {
+			t.Fatalf("expected 200 for safe GET, got %d", getRes.Code)
+		}
+	})
 }
 
 func testDependencies(mutator func(*Dependencies)) Dependencies {

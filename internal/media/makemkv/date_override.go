@@ -2,6 +2,7 @@ package makemkv
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -212,5 +213,7 @@ func combineDateAndClock(dateValue, clockValue time.Time) time.Time {
 }
 
 func setSystemDate(ctx context.Context, target time.Time) error {
-	return exec.CommandContext(ctx, "date", "-s", target.Format(systemDateLayout)).Run()
+	cmd := exec.CommandContext(ctx, "date", "-s", target.Format(systemDateLayout))
+	cmd.Env = SanitizeProcessEnv(os.Environ())
+	return cmd.Run()
 }

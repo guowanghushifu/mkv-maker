@@ -2155,4 +2155,155 @@ describe('useRemuxWorkflow', () => {
     });
     expect(result.current.draft?.video.name).toBe('');
   });
+
+  it('blocks BDInfo submission client-side without calling /api/sources/resolve when a remux job is running', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'bdinfo',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo: null,
+        draft: null,
+        filenamePreview: '',
+        outputFilename: '',
+        filenameEdited: false,
+      })
+    );
+
+    const fetchMock = installFetchMock({
+      currentJob: {
+        id: 'job-running-1',
+        sourceName: 'Nightcrawler Disc',
+        outputName: 'Nightcrawler - 2160p.mkv',
+        outputPath: '/remux/Nightcrawler - 2160p.mkv',
+        playlistName: '00800.MPLS',
+        createdAt: '2026-12-11T08:00:00Z',
+        status: 'running',
+      },
+    });
+
+    const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.currentJob?.status).toBe('running'));
+
+    await act(async () => {
+      await result.current.handleParseBDInfo();
+    });
+
+    expect(result.current.bdinfoError).toBe('A remux is already running. Please wait for it to finish.');
+    expect(result.current.step).toBe('bdinfo');
+    expect(
+      fetchMock.mock.calls.some(([input]) => new URL(String(input), 'http://localhost').pathname === '/api/sources/resolve')
+    ).toBe(false);
+  });
+
+  it('handles 409 task_already_running and resolve_in_progress on BDInfo resolve, job submit, and 429 login limit', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'bdinfo',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo,
+        draft,
+        filenamePreview: 'Nightcrawler - 2160p.mkv',
+        outputFilename: 'Nightcrawler - 2160p.mkv',
+        filenameEdited: false,
+      })
+    );
+
+    let resolveStatusCode: 'task_already_running' | 'resolve_in_progress' = 'resolve_in_progress';
+    let currentRunningJob: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname;
+      const method = init?.method || 'GET';
+
+      if (pathname === '/api/session' && method === 'GET') {
+        return jsonResponse({ authenticated: true, outputDir: '/remux' });
+      }
+      if (pathname === '/api/jobs/current' && method === 'GET') {
+        return snapshotResponse(currentRunningJob);
+      }
+      if (pathname === '/api/sources/resolve' && method === 'POST') {
+        return jsonResponse(
+          { error: { code: resolveStatusCode, message: resolveStatusCode } },
+          409
+        );
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
+        return jsonResponse(
+          { error: { code: 'resolve_in_progress', message: 'source resolve is already in progress' } },
+          409
+        );
+      }
+      if (pathname === '/api/login' && method === 'POST') {
+        return jsonResponse(
+          { error: { code: 'too_many_requests', message: 'too many failed login attempts' } },
+          429
+        );
+      }
+      return new Response('', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { result } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(result.current.authStatus).toBe('authenticated'));
+
+    await act(async () => {
+      await result.current.handleParseBDInfo();
+    });
+    expect(result.current.bdinfoError).toBe('Another track resolution is already in progress. Please wait.');
+
+    resolveStatusCode = 'task_already_running';
+    currentRunningJob = {
+      id: 'job-bg-1',
+      sourceName: 'Nightcrawler Disc',
+      outputName: 'Nightcrawler - 2160p.mkv',
+      outputPath: '/remux/Nightcrawler - 2160p.mkv',
+      playlistName: '00800.MPLS',
+      createdAt: '2026-12-11T08:00:00Z',
+      status: 'running',
+    };
+    await act(async () => {
+      await result.current.handleParseBDInfo();
+    });
+    expect(result.current.bdinfoError).toBe('A remux is already running. Please wait for it to finish.');
+    await waitFor(() => expect(result.current.currentJob?.id).toBe('job-bg-1'));
+
+    // Also verify 409 resolve_in_progress during handleSubmitJob when local job isn't running.
+    currentRunningJob = null;
+    await act(async () => {
+      await result.current.handleStartNextRemux();
+    });
+    // Reset to review with no running job
+    window.localStorage.setItem(
+      workflowStorageKey,
+      JSON.stringify({
+        step: 'review',
+        sources: [source],
+        selectedSourceId: source.id,
+        bdinfoText: 'PLAYLIST REPORT',
+        parsedBDInfo,
+        draft,
+        filenamePreview: 'Nightcrawler - 2160p.mkv',
+        outputFilename: 'Nightcrawler - 2160p.mkv',
+        filenameEdited: false,
+      })
+    );
+    const { result: submitResult } = renderHook(() => useRemuxWorkflow());
+    await waitFor(() => expect(submitResult.current.authStatus).toBe('authenticated'));
+    await act(async () => {
+      await submitResult.current.handleSubmitJob();
+    });
+    expect(submitResult.current.submitError).toBe('Another track resolution is already in progress. Please wait.');
+
+    await act(async () => {
+      await submitResult.current.handleLogin('bad');
+    });
+    expect(submitResult.current.loginError).toBe('Too many failed login attempts. Please try again later.');
+  });
 });

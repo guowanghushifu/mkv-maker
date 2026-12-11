@@ -36,7 +36,7 @@ services:
     volumes:
       - ./data:/app/data           # 日志目录
       - ./config:/config           # MakeMKV 配置目录，包含 /config/settings.conf 与 /config/data/*.mmcp.xml
-      - /dld:/bd_input:rshared     # 蓝光盘目录与 ISO 文件目录
+      - /dld:/bd_input:ro,rshared  # 蓝光盘目录与 ISO 文件目录
       - /remux:/remux              # remux输出目录
 ```
 

@@ -384,6 +384,10 @@ export function useRemuxWorkflow() {
       setStep('scan');
       void refreshCurrentJob({ resetLog: true });
     } catch (error) {
+      if (error instanceof ApiError && error.status === 429 && error.code === 'too_many_requests') {
+        setLoginError(text.app.loginRateLimited);
+        return;
+      }
       setLoginError(error instanceof Error ? error.message : text.app.loginFailed);
     }
   };
@@ -438,6 +442,10 @@ export function useRemuxWorkflow() {
     if (!selectedSource) {
       return;
     }
+    if (currentJob?.status === 'running') {
+      setBdinfoError(text.app.currentJobRunning);
+      return;
+    }
 
     setParsingBDInfo(true);
     setBdinfoError(null);
@@ -461,6 +469,15 @@ export function useRemuxWorkflow() {
     } catch (error) {
       if (error instanceof UnauthorizedError) {
         handleUnauthorized();
+        return;
+      }
+      if (error instanceof ApiError && error.status === 409 && error.code === 'task_already_running') {
+        setBdinfoError(text.app.currentJobRunning);
+        void refreshCurrentJob({ resetLog: true });
+        return;
+      }
+      if (error instanceof ApiError && error.status === 409 && error.code === 'resolve_in_progress') {
+        setBdinfoError(text.app.resolveInProgress);
         return;
       }
       setBdinfoError(error instanceof Error ? error.message : text.app.bdinfoParseFailed);
@@ -528,6 +545,15 @@ export function useRemuxWorkflow() {
       if (error instanceof ApiError && error.status === 409 && error.code === 'output_file_exists') {
         setOverwriteConflictPath(error.path || outputPath);
         setSubmitError(null);
+        return;
+      }
+      if (error instanceof ApiError && error.status === 409 && error.code === 'task_already_running') {
+        setSubmitError(text.app.currentJobRunning);
+        void refreshCurrentJob({ resetLog: true });
+        return;
+      }
+      if (error instanceof ApiError && error.status === 409 && error.code === 'resolve_in_progress') {
+        setSubmitError(text.app.resolveInProgress);
         return;
       }
       setSubmitError(error instanceof Error ? error.message : text.app.submitFailed);
