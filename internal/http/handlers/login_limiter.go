@@ -3,6 +3,8 @@ package handlers
 import (
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,13 +28,14 @@ type loginAttemptState struct {
 // LoginRateLimiter tracks per-IP failed login attempts and applies exponential
 // cooldown blocks after repeated failures.
 type LoginRateLimiter struct {
-	mu          sync.Mutex
-	entries     map[string]*loginAttemptState
-	maxFailures int
-	window      time.Duration
-	baseBlock   time.Duration
-	maxBlock    time.Duration
-	now         func() time.Time
+	mu             sync.Mutex
+	entries        map[string]*loginAttemptState
+	trustedProxies []netip.Prefix
+	maxFailures    int
+	window         time.Duration
+	baseBlock      time.Duration
+	maxBlock       time.Duration
+	now            func() time.Time
 }
 
 // NewLoginRateLimiter creates a rate limiter with default brute-force thresholds.
@@ -45,6 +48,14 @@ func NewLoginRateLimiter() *LoginRateLimiter {
 		maxBlock:    defaultLoginMaxBlock,
 		now:         time.Now,
 	}
+}
+
+// WithTrustedProxies configures proxy IP/CIDR prefixes allowed to supply X-Forwarded-For.
+func (l *LoginRateLimiter) WithTrustedProxies(prefixes []netip.Prefix) *LoginRateLimiter {
+	if l != nil {
+		l.trustedProxies = slices.Clone(prefixes)
+	}
+	return l
 }
 
 // Allow checks whether an IP is currently permitted to attempt login.
@@ -166,6 +177,71 @@ func (l *LoginRateLimiter) pruneLocked(now time.Time) {
 	if oldestIP != "" || first {
 		delete(l.entries, oldestIP)
 	}
+}
+
+// ClientIP resolves the effective client IP for rate limiting, consulting
+// X-Forwarded-For from right to left only when the direct peer is in trustedProxies.
+func (l *LoginRateLimiter) ClientIP(r *http.Request) string {
+	directHost := clientIPFromRequest(r)
+	directAddr, ok := parseNormalizedIP(directHost)
+	if l == nil || len(l.trustedProxies) == 0 || !ok || !l.isTrustedProxy(directAddr) {
+		if ok {
+			return directAddr.String()
+		}
+		return directHost
+	}
+
+	xffValues := r.Header.Values("X-Forwarded-For")
+	if len(xffValues) == 0 {
+		return directAddr.String()
+	}
+
+	var hops []string
+	for _, header := range xffValues {
+		for _, part := range strings.Split(header, ",") {
+			hops = append(hops, part)
+		}
+	}
+
+	var lastValid netip.Addr
+	hasValid := false
+	for i := len(hops) - 1; i >= 0; i-- {
+		hopAddr, valid := parseNormalizedIP(hops[i])
+		if !valid {
+			break
+		}
+		if !l.isTrustedProxy(hopAddr) {
+			return hopAddr.String()
+		}
+		lastValid = hopAddr
+		hasValid = true
+	}
+
+	if hasValid {
+		return lastValid.String()
+	}
+	return directAddr.String()
+}
+
+func (l *LoginRateLimiter) isTrustedProxy(addr netip.Addr) bool {
+	for _, prefix := range l.trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseNormalizedIP(raw string) (netip.Addr, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return netip.Addr{}, false
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 func clientIPFromRequest(r *http.Request) string {

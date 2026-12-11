@@ -42,8 +42,9 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientIP := clientIPFromRequest(r)
+	var clientIP string
 	if h.Limiter != nil {
+		clientIP = h.Limiter.ClientIP(r)
 		if allowed, retryAfter := h.Limiter.Allow(clientIP); !allowed {
 			seconds := max(1, int(math.Ceil(retryAfter.Seconds())))
 			w.Header().Set("Retry-After", strconv.Itoa(seconds))

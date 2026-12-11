@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -17,9 +19,15 @@ type Config struct {
 	MakeMKVPaidKey      string
 	SessionMaxAge       int
 	SessionCookieSecure bool
+	TrustedProxies      []netip.Prefix
 }
 
 func Load() (Config, error) {
+	trustedProxies, err := parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
+	}
+
 	cfg := Config{
 		AppPassword:         os.Getenv("APP_PASSWORD"),
 		InputDir:            getenvDefault("BD_INPUT_DIR", "/bd_input"),
@@ -30,6 +38,7 @@ func Load() (Config, error) {
 		MakeMKVPaidKey:      strings.TrimSpace(os.Getenv("MAKEMKV_PAID_KEY")),
 		SessionMaxAge:       86400,
 		SessionCookieSecure: getenvBoolDefault("SESSION_COOKIE_SECURE", false),
+		TrustedProxies:      trustedProxies,
 	}
 	if cfg.AppPassword == "" {
 		return Config{}, errors.New("APP_PASSWORD is required")
@@ -83,4 +92,38 @@ func getenvDate(key string) *time.Time {
 		return nil
 	}
 	return &parsed
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+
+	parts := strings.Split(raw, ",")
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		if strings.Contains(token, "/") {
+			prefix, err := netip.ParsePrefix(token)
+			if err != nil {
+				return nil, fmt.Errorf("invalid CIDR %q: %w", token, err)
+			}
+			if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+
+		addr, err := netip.ParseAddr(token)
+		if err != nil {
+			return nil, fmt.Errorf("invalid IP %q: %w", token, err)
+		}
+		unmapped := addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(unmapped, unmapped.BitLen()))
+	}
+	return prefixes, nil
 }

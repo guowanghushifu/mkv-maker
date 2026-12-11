@@ -16,6 +16,7 @@
 - `MAKEMKV_EXPIRE_DATE`（默认：`Dockerfile中指定`）：如果设置为有效的 `YYYY-MM-DD`，且当前系统日期晚于该日期，在启动 `makemkvcon`（`guiserver` 会话）前，临时把系统日期调整到过期日期前 1 个月；命令启动满 10 秒后（或提前结束时）会恢复正常日期。此环境变量主要是为了解决Makemkv版本和Beta Key过期的问题，如果你不需要这个功能，你可以设置为2099-01-01，这样不会触发调整日期。
 - `MAKEMKV_PAID_KEY`（默认：不设置）：MakeMKV 付费注册码。设置后，容器启动时直接将该 Key 写入 `/config/settings.conf`，跳过论坛 Beta Key 获取与定时刷新任务；后端调用 `makemkvcon` 时也会忽略 `MAKEMKV_EXPIRE_DATE`，不再比较过期时间或修改宿主机系统日期。
 - `SESSION_COOKIE_SECURE`（默认：`0`）：是否为登录会话写入 `Secure` Cookie；通过 HTTPS 或反向代理访问时可显式设为 `1`
+- `TRUSTED_PROXIES`（默认：空）：受信任的反向代理 IP 或 CIDR 列表（逗号分隔，例如 `127.0.0.1,::1,172.16.0.0/12`）。默认不信任任何代理，登录限流仅使用直连 TCP 地址；通过 Caddy / Nginx 反向代理访问时，请配合端口仅绑定本机（如 `127.0.0.1:18080:8080`）与 `SESSION_COOKIE_SECURE=1` 再配置该项，以便从 `X-Forwarded-For` 识别真实客户端 IP，避免扫描触发网桥/本机网关被连带封禁。
 
 Docker Compose 示例：BDMV / ISO 通用场景：
 

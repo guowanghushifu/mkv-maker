@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -415,4 +416,78 @@ func TestAppSecurityHardeningAndResolveMutualExclusion(t *testing.T) {
 	if jobRec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on /api/jobs during active resolve, got %d: %s", jobRec.Code, jobRec.Body.String())
 	}
+}
+
+func TestAppTrustedProxiesIsolatesClientRateLimitsAndRejectsSpoofingByDefault(t *testing.T) {
+	t.Run("with TRUSTED_PROXIES configured, attacker behind proxy does not lock out legitimate client", func(t *testing.T) {
+		application, err := New(config.Config{
+			AppPassword:    "strong-test-password-123",
+			InputDir:       t.TempDir(),
+			OutputDir:      t.TempDir(),
+			DataDir:        t.TempDir(),
+			SessionMaxAge:  3600,
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("172.16.0.0/12")},
+		})
+		if err != nil {
+			t.Fatalf("New returned error: %v", err)
+		}
+		t.Cleanup(func() { _ = application.Close() })
+
+		sendLogin := func(xff, password string) int {
+			req := withPassword(httptest.NewRequest(http.MethodPost, "/api/login", nil), `{"password":"`+password+`"}`)
+			req.RemoteAddr = "172.17.0.1:43210"
+			req.Header.Set("X-Forwarded-For", xff)
+			rec := httptest.NewRecorder()
+			application.Handler.ServeHTTP(rec, req)
+			return rec.Code
+		}
+
+		for i := 0; i < 5; i++ {
+			if code := sendLogin("198.51.100.10", "wrong"); code != http.StatusUnauthorized {
+				t.Fatalf("attempt %d: expected 401, got %d", i+1, code)
+			}
+		}
+		if code := sendLogin("198.51.100.10", "strong-test-password-123"); code != http.StatusTooManyRequests {
+			t.Fatalf("expected attacker IP to receive 429, got %d", code)
+		}
+
+		// Legitimate user behind same proxy gateway can still authenticate.
+		if code := sendLogin("203.0.113.20", "strong-test-password-123"); code != http.StatusOK {
+			t.Fatalf("expected legitimate client behind proxy to succeed with 200, got %d", code)
+		}
+	})
+
+	t.Run("without TRUSTED_PROXIES, spoofed X-Forwarded-For cannot bypass rate limit", func(t *testing.T) {
+		application, err := New(config.Config{
+			AppPassword:   "strong-test-password-123",
+			InputDir:      t.TempDir(),
+			OutputDir:     t.TempDir(),
+			DataDir:       t.TempDir(),
+			SessionMaxAge: 3600,
+		})
+		if err != nil {
+			t.Fatalf("New returned error: %v", err)
+		}
+		t.Cleanup(func() { _ = application.Close() })
+
+		for i := 0; i < 5; i++ {
+			req := withPassword(httptest.NewRequest(http.MethodPost, "/api/login", nil), `{"password":"wrong"}`)
+			req.RemoteAddr = "172.17.0.1:43210"
+			req.Header.Set("X-Forwarded-For", "203.0.113."+string(rune('1'+i)))
+			rec := httptest.NewRecorder()
+			application.Handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("attempt %d: expected 401, got %d", i+1, rec.Code)
+			}
+		}
+
+		blockedReq := withPassword(httptest.NewRequest(http.MethodPost, "/api/login", nil), `{"password":"strong-test-password-123"}`)
+		blockedReq.RemoteAddr = "172.17.0.1:43210"
+		blockedReq.Header.Set("X-Forwarded-For", "203.0.113.99")
+		blockedRec := httptest.NewRecorder()
+		application.Handler.ServeHTTP(blockedRec, blockedReq)
+		if blockedRec.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 despite spoofed X-Forwarded-For, got %d", blockedRec.Code)
+		}
+	})
 }

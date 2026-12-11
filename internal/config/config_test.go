@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"testing"
 	"time"
@@ -137,4 +138,55 @@ func TestLoadTreatsWhitespaceOnlyMakeMKVPaidKeyAsUnset(t *testing.T) {
 	if effective == nil || effective.Format("2006-01-02") != "2026-04-11" {
 		t.Fatalf("expected EffectiveMakeMKVExpireDate to remain 2026-04-11, got %v", effective)
 	}
+}
+
+func TestLoadTrustedProxies(t *testing.T) {
+	t.Run("defaults to empty when unset", func(t *testing.T) {
+		t.Setenv("APP_PASSWORD", "secret")
+		t.Setenv("TRUSTED_PROXIES", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+		if len(cfg.TrustedProxies) != 0 {
+			t.Fatalf("expected empty TrustedProxies by default, got %v", cfg.TrustedProxies)
+		}
+	})
+
+	t.Run("parses mixed IPs and CIDRs with whitespace and IPv4-mapped IPv6", func(t *testing.T) {
+		t.Setenv("APP_PASSWORD", "secret")
+		t.Setenv("TRUSTED_PROXIES", " 127.0.0.1 , ::1 , 172.16.0.0/12 , ::ffff:10.0.0.5 , fd00::/8 , ")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+		want := []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.1/32"),
+			netip.MustParsePrefix("::1/128"),
+			netip.MustParsePrefix("172.16.0.0/12"),
+			netip.MustParsePrefix("10.0.0.5/32"),
+			netip.MustParsePrefix("fd00::/8"),
+		}
+		if len(cfg.TrustedProxies) != len(want) {
+			t.Fatalf("expected %d prefixes, got %d (%v)", len(want), len(cfg.TrustedProxies), cfg.TrustedProxies)
+		}
+		for i := range want {
+			if cfg.TrustedProxies[i] != want[i] {
+				t.Fatalf("prefix[%d] = %v, want %v", i, cfg.TrustedProxies[i], want[i])
+			}
+		}
+	})
+
+	t.Run("rejects invalid IP or CIDR entry", func(t *testing.T) {
+		for _, bad := range []string{"not-an-ip", "172.16.0.0/99", "127.0.0.1,bad-cidr/8"} {
+			t.Setenv("APP_PASSWORD", "secret")
+			t.Setenv("TRUSTED_PROXIES", bad)
+
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected TRUSTED_PROXIES=%q to fail Load", bad)
+			}
+		}
+	})
 }

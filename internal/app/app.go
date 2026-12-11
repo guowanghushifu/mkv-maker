@@ -47,7 +47,7 @@ func New(cfg config.Config) (*App, error) {
 	authHandler := &handlers.AuthHandler{
 		AppPassword:   cfg.AppPassword,
 		Auth:          cookieAuth,
-		Limiter:       handlers.NewLoginRateLimiter(),
+		Limiter:       handlers.NewLoginRateLimiter().WithTrustedProxies(cfg.TrustedProxies),
 		OutputDir:     cfg.OutputDir,
 		SessionMaxAge: cfg.SessionMaxAge,
 		SessionSecure: cfg.SessionCookieSecure,
