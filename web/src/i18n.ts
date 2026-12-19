@@ -15,6 +15,10 @@ type MessageSet = {
       output: string;
     };
     localeToggle: string;
+    themeLight: string;
+    themeDark: string;
+    themeToLight: string;
+    themeToDark: string;
     backToScan: string;
     viewActiveJob: string;
     buildTimeTitle: string;
@@ -161,6 +165,10 @@ export const messages: Record<Locale, MessageSet> = {
         output: '输出',
       },
       localeToggle: '中文 / EN',
+      themeLight: '浅色',
+      themeDark: '深色',
+      themeToLight: '切换到浅色主题',
+      themeToDark: '切换到深色主题',
       backToScan: '返回扫描',
       viewActiveJob: '查看进行中任务',
       buildTimeTitle: '构建时间',
@@ -311,6 +319,10 @@ export const messages: Record<Locale, MessageSet> = {
         output: 'Output',
       },
       localeToggle: '中文 / EN',
+      themeLight: 'Light',
+      themeDark: 'Dark',
+      themeToLight: 'Switch to light theme',
+      themeToDark: 'Switch to dark theme',
       backToScan: 'Back to Scan',
       viewActiveJob: 'View Active Job',
       buildTimeTitle: 'Build Time',

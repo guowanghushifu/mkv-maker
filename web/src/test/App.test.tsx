@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { localeStorageKey } from '../i18n';
+import { themeStorageKey } from '../theme';
 import { workflowStorageKey } from '../workflowState';
 
 const source = {
@@ -184,6 +185,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   window.localStorage.clear();
+  document.documentElement.classList.remove('dark');
 });
 
 describe('App', () => {
@@ -963,5 +965,39 @@ describe('App', () => {
     expect(await screen.findByText(/monitoring active background remux task/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /emergency stop/i })).toBeEnabled();
     expect(screen.getByText('55%')).toBeInTheDocument();
+  });
+
+  it('toggles light/dark theme on the login page and persists preference', async () => {
+    installFetchMock({ currentJob: null, currentLog: '' });
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: /登录/i })).toBeInTheDocument();
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: /切换到深色主题/i }));
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(window.localStorage.getItem(themeStorageKey)).toBe('dark');
+
+    fireEvent.click(screen.getByRole('button', { name: /切换到浅色主题/i }));
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(window.localStorage.getItem(themeStorageKey)).toBe('light');
+  });
+
+  it('restores saved dark theme from localStorage and toggles back to light inside Layout', async () => {
+    window.localStorage.setItem(localeStorageKey, 'en');
+    window.localStorage.setItem(themeStorageKey, 'dark');
+    installFetchMock({ authenticated: true, currentJob: null, currentLog: '' });
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: /scan sources/i })).toBeInTheDocument();
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    const toggleToLight = screen.getByRole('button', { name: /switch to light theme/i });
+    fireEvent.click(toggleToLight);
+
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(window.localStorage.getItem(themeStorageKey)).toBe('light');
+    expect(screen.getByRole('button', { name: /switch to dark theme/i })).toBeInTheDocument();
   });
 });

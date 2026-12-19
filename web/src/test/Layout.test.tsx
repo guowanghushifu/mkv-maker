@@ -177,4 +177,46 @@ describe('Layout', () => {
     viewBtn.click();
     expect(onViewActiveJob).toHaveBeenCalledTimes(1);
   });
+
+  it('renders the theme toggle button when onToggleTheme is provided and updates its label with theme', () => {
+    const onToggleTheme = vi.fn();
+    const context = {
+      source: 'Waiting',
+      playlist: 'Waiting',
+      output: 'Waiting',
+      task: 'Ready',
+    };
+
+    const { rerender } = render(
+      <Layout
+        currentStep="scan"
+        locale="en"
+        onToggleLocale={vi.fn()}
+        theme="light"
+        onToggleTheme={onToggleTheme}
+        context={context}
+      >
+        <div>scan body</div>
+      </Layout>
+    );
+
+    const toggleToDark = screen.getByRole('button', { name: /switch to dark theme/i });
+    toggleToDark.click();
+    expect(onToggleTheme).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Layout
+        currentStep="scan"
+        locale="en"
+        onToggleLocale={vi.fn()}
+        theme="dark"
+        onToggleTheme={onToggleTheme}
+        context={context}
+      >
+        <div>scan body</div>
+      </Layout>
+    );
+
+    expect(screen.getByRole('button', { name: /switch to light theme/i })).toBeInTheDocument();
+  });
 });

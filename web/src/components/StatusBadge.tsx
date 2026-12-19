@@ -9,15 +9,15 @@ type StatusBadgeProps = {
 
 const statusConfig: Record<JobStatus, { pill: string; dot: string }> = {
   running: {
-    pill: 'bg-amber-50 text-amber-700 ring-amber-200/80',
+    pill: 'bg-amber-50 text-amber-700 ring-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-500/30',
     dot: 'bg-amber-500 animate-pulse',
   },
   succeeded: {
-    pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200/80',
+    pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-500/30',
     dot: 'bg-emerald-500',
   },
   failed: {
-    pill: 'bg-red-50 text-red-700 ring-red-200/80',
+    pill: 'bg-red-50 text-red-700 ring-red-200/80 dark:bg-red-950/60 dark:text-red-300 dark:ring-red-500/30',
     dot: 'bg-red-500',
   },
 };

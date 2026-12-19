@@ -25,9 +25,9 @@ export function Switch({
       onClick={() => onChange?.()}
       className={cn(
         'relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900',
         'disabled:cursor-not-allowed disabled:opacity-50',
-        checked ? 'bg-blue-600' : 'bg-zinc-200',
+        checked ? 'bg-blue-600 dark:bg-blue-500' : 'bg-zinc-200 dark:bg-zinc-700',
         className
       )}
     >

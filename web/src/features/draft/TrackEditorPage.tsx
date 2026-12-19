@@ -62,7 +62,7 @@ type TrackEditorPageProps = {
 type TrackGroup = 'audio' | 'subtitles';
 
 const inputBaseClass =
-  'w-full h-9 rounded-md border border-zinc-200 bg-white px-2.5 sm:px-3 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition';
+  'w-full h-9 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 sm:px-3 text-base sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:border-blue-500 dark:focus:border-blue-400 focus:ring-3 focus:ring-blue-500/15 dark:focus:ring-blue-400/20 focus:outline-none transition';
 
 function moveTrackByOffset(tracks: DraftTrack[], trackId: string, offset: -1 | 1): DraftTrack[] {
   const index = tracks.findIndex((track) => track.id === trackId);
@@ -185,39 +185,39 @@ export function TrackEditorPage({
             <col className="w-16" />
             {!isAudioTable ? <col className="w-16" /> : null}
           </colgroup>
-          <thead className="max-md:sr-only border-b border-zinc-100 bg-zinc-50/70">
+          <thead className="max-md:sr-only border-b border-zinc-100 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60">
             <tr>
-              <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500">
+              <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500 dark:text-zinc-400">
                 {text.editor.columns.drag}
               </th>
-              <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500">
+              <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500 dark:text-zinc-400">
                 {text.editor.columns.id}
               </th>
-              <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500">
+              <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500 dark:text-zinc-400">
                 {text.editor.columns.track}
               </th>
-              <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500">
+              <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500 dark:text-zinc-400">
                 {text.editor.columns.language}
               </th>
               {isAudioTable ? (
-                <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500">
+                <th scope="col" className="px-3 py-2.5 text-left text-xs font-medium text-zinc-500 dark:text-zinc-400">
                   {text.editor.columns.audioFormat}
                 </th>
               ) : null}
-              <th scope="col" className="px-3 py-2.5 text-center text-xs font-medium text-zinc-500">
+              <th scope="col" className="px-3 py-2.5 text-center text-xs font-medium text-zinc-500 dark:text-zinc-400">
                 {text.editor.columns.include}
               </th>
-              <th scope="col" className="px-3 py-2.5 text-center text-xs font-medium text-zinc-500">
+              <th scope="col" className="px-3 py-2.5 text-center text-xs font-medium text-zinc-500 dark:text-zinc-400">
                 {text.editor.columns.default}
               </th>
               {!isAudioTable ? (
-                <th scope="col" className="px-3 py-2.5 text-center text-xs font-medium text-zinc-500">
+                <th scope="col" className="px-3 py-2.5 text-center text-xs font-medium text-zinc-500 dark:text-zinc-400">
                   {text.editor.columns.forced}
                 </th>
               ) : null}
             </tr>
           </thead>
-          <tbody className="divide-y divide-zinc-100 max-md:block">
+          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 max-md:block">
             {tracks.map((track, index) => {
               const isDropTarget = dropTarget?.group === group && dropTarget.trackId === track.id;
               return (
@@ -225,9 +225,9 @@ export function TrackEditorPage({
                   key={track.id}
                   className={cn(
                     'transition-colors max-md:grid max-md:grid-cols-12 max-md:gap-x-2 max-md:gap-y-2 max-md:p-2.5 max-md:items-center',
-                    track.selected ? 'bg-white' : 'bg-zinc-50/70',
+                    track.selected ? 'bg-white dark:bg-zinc-900' : 'bg-zinc-50/70 dark:bg-zinc-950/50',
                     isDropTarget &&
-                      'is-drop-target bg-blue-50/50 md:[&>td]:border-t-2 md:[&>td]:border-t-blue-600 max-md:ring-2 max-md:ring-inset max-md:ring-blue-600'
+                      'is-drop-target bg-blue-50/50 dark:bg-blue-950/40 md:[&>td]:border-t-2 md:[&>td]:border-t-blue-600 dark:md:[&>td]:border-t-blue-400 max-md:ring-2 max-md:ring-inset max-md:ring-blue-600 dark:max-md:ring-blue-400'
                   )}
                   onDragEnter={() => setDropTarget({ group, trackId: track.id })}
                   onDragLeave={() =>
@@ -261,7 +261,7 @@ export function TrackEditorPage({
                         onDragStart={(event) => handleDragStart(event, group, track.id)}
                         onDragEnd={handleDragEnd}
                         onKeyDown={(event) => handleKeyboardReorder(group, track.id, event.key)}
-                        className="hidden md:inline-flex items-center justify-center h-7 w-7 rounded-sm text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 cursor-grab active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                        className="hidden md:inline-flex items-center justify-center h-7 w-7 rounded-sm text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 dark:text-zinc-500 dark:hover:text-zinc-200 dark:hover:bg-zinc-800 cursor-grab active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
                       >
                         <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -270,7 +270,7 @@ export function TrackEditorPage({
                         aria-label={text.editor.moveUp(track.name)}
                         disabled={index === 0}
                         onClick={() => handleReorderByOffset(group, track.id, -1)}
-                        className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-sm border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                        className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-sm border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
                       >
                         <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -279,7 +279,7 @@ export function TrackEditorPage({
                         aria-label={text.editor.moveDown(track.name)}
                         disabled={index === tracks.length - 1}
                         onClick={() => handleReorderByOffset(group, track.id, 1)}
-                        className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-sm border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                        className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-sm border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
                       >
                         <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -294,8 +294,8 @@ export function TrackEditorPage({
                   >
                     <span
                       className={cn(
-                        'inline-flex items-center rounded-sm bg-zinc-100 px-1.5 py-0.5 font-mono text-xs',
-                        track.selected ? 'text-zinc-700' : 'text-zinc-400'
+                        'inline-flex items-center rounded-sm bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-xs',
+                        track.selected ? 'text-zinc-700 dark:text-zinc-300' : 'text-zinc-400 dark:text-zinc-500'
                       )}
                     >
                       {track.id}
@@ -315,8 +315,8 @@ export function TrackEditorPage({
                         updateSubtitleTrack(track.id, (current) => ({ ...current, name: event.target.value }));
                       }}
                       className={cn(
-                        'w-full h-8 rounded-md border border-zinc-200 bg-white px-2 md:px-2.5 text-base md:text-sm focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition',
-                        track.selected ? 'text-zinc-900' : 'text-zinc-400 bg-zinc-50/70'
+                        'w-full h-8 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 md:px-2.5 text-base md:text-sm focus:border-blue-500 dark:focus:border-blue-400 focus:ring-3 focus:ring-blue-500/15 dark:focus:ring-blue-400/20 focus:outline-none transition',
+                        track.selected ? 'text-zinc-900 dark:text-zinc-100' : 'text-zinc-400 dark:text-zinc-500 bg-zinc-50/70 dark:bg-zinc-900/70'
                       )}
                     />
                   </td>
@@ -341,8 +341,8 @@ export function TrackEditorPage({
                         }));
                       }}
                       className={cn(
-                        'w-full h-8 rounded-md border border-zinc-200 bg-white px-2 md:px-2.5 font-mono text-base md:text-[13px] focus:border-blue-500 focus:ring-3 focus:ring-blue-500/15 focus:outline-none transition',
-                        track.selected ? 'text-zinc-900' : 'text-zinc-400 bg-zinc-50/70'
+                        'w-full h-8 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 md:px-2.5 font-mono text-base md:text-[13px] focus:border-blue-500 dark:focus:border-blue-400 focus:ring-3 focus:ring-blue-500/15 dark:focus:ring-blue-400/20 focus:outline-none transition',
+                        track.selected ? 'text-zinc-900 dark:text-zinc-100' : 'text-zinc-400 dark:text-zinc-500 bg-zinc-50/70 dark:bg-zinc-900/70'
                       )}
                     />
                   </td>
@@ -352,7 +352,7 @@ export function TrackEditorPage({
                       <span
                         className={cn(
                           'block font-mono text-xs truncate',
-                          track.selected ? 'text-zinc-600' : 'text-zinc-400'
+                          track.selected ? 'text-zinc-600 dark:text-zinc-300' : 'text-zinc-400 dark:text-zinc-500'
                         )}
                         title={track.codecLabel || ''}
                       >
@@ -365,11 +365,11 @@ export function TrackEditorPage({
                     className={cn(
                       'md:px-3 md:py-2 md:text-center max-md:order-6',
                       isAudioTable
-                        ? 'max-md:col-span-6 max-md:flex max-md:items-center max-md:justify-between max-md:rounded-md max-md:bg-zinc-50 max-md:px-2 max-md:py-1.5'
-                        : 'max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 max-md:px-1.5 max-md:py-1.5'
+                        ? 'max-md:col-span-6 max-md:flex max-md:items-center max-md:justify-between max-md:rounded-md max-md:bg-zinc-50 dark:max-md:bg-zinc-800/60 max-md:px-2 max-md:py-1.5'
+                        : 'max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 dark:max-md:bg-zinc-800/60 max-md:px-1.5 max-md:py-1.5'
                     )}
                   >
-                    <span className="md:hidden text-[11px] font-medium text-zinc-500">
+                    <span className="md:hidden text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                       {text.editor.columns.include}
                     </span>
                     <Switch
@@ -389,11 +389,11 @@ export function TrackEditorPage({
                     className={cn(
                       'md:px-3 md:py-2 md:text-center max-md:order-6',
                       isAudioTable
-                        ? 'max-md:col-span-6 max-md:flex max-md:items-center max-md:justify-between max-md:rounded-md max-md:bg-zinc-50 max-md:px-2 max-md:py-1.5'
-                        : 'max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 max-md:px-1.5 max-md:py-1.5'
+                        ? 'max-md:col-span-6 max-md:flex max-md:items-center max-md:justify-between max-md:rounded-md max-md:bg-zinc-50 dark:max-md:bg-zinc-800/60 max-md:px-2 max-md:py-1.5'
+                        : 'max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 dark:max-md:bg-zinc-800/60 max-md:px-1.5 max-md:py-1.5'
                     )}
                   >
-                    <span className="md:hidden text-[11px] font-medium text-zinc-500">
+                    <span className="md:hidden text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                       {text.editor.columns.default}
                     </span>
                     <Switch
@@ -411,8 +411,8 @@ export function TrackEditorPage({
                   </td>
 
                   {!isAudioTable ? (
-                    <td className="md:px-3 md:py-2 md:text-center max-md:order-6 max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 max-md:px-1.5 max-md:py-1.5">
-                      <span className="md:hidden text-[11px] font-medium text-zinc-500">
+                    <td className="md:px-3 md:py-2 md:text-center max-md:order-6 max-md:col-span-4 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:rounded-md max-md:bg-zinc-50 dark:max-md:bg-zinc-800/60 max-md:px-1.5 max-md:py-1.5">
+                      <span className="md:hidden text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                         {text.editor.columns.forced}
                       </span>
                       <Switch
@@ -437,7 +437,7 @@ export function TrackEditorPage({
 
   return (
     <section className="space-y-3 sm:space-y-5">
-      <h1 className="text-lg font-semibold tracking-tight text-zinc-900">{text.editor.title}</h1>
+      <h1 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">{text.editor.title}</h1>
 
       <datalist id="common-track-languages">
         {commonTrackLanguages.map((code) => (
@@ -448,10 +448,10 @@ export function TrackEditorPage({
       {warnings.length > 0 ? (
         <section
           role="status"
-          className="rounded-md border border-amber-200 bg-amber-50/70 px-3 sm:px-4 py-2.5 sm:py-3 text-xs text-amber-900 space-y-1.5"
+          className="rounded-md border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/50 px-3 sm:px-4 py-2.5 sm:py-3 text-xs text-amber-900 dark:text-amber-200 space-y-1.5"
         >
           <div className="flex items-center gap-1.5 font-semibold">
-            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
+            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
             <h2>{text.editor.warningsHeading}</h2>
           </div>
           <ul className="list-disc pl-5 space-y-1">
@@ -462,10 +462,10 @@ export function TrackEditorPage({
         </section>
       ) : null}
 
-      <div className="rounded-lg border border-zinc-200/90 bg-white p-2.5 sm:p-5 shadow-xs space-y-3 sm:space-y-4">
+      <div className="rounded-lg border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2.5 sm:p-5 shadow-xs space-y-3 sm:space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
           <div className="min-w-0">
-            <label htmlFor="draft-title" className="block text-xs font-medium text-zinc-600 mb-1.5">
+            <label htmlFor="draft-title" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
               {text.editor.titleLabel}
             </label>
             <input
@@ -479,7 +479,7 @@ export function TrackEditorPage({
           </div>
 
           <div className="min-w-0">
-            <label htmlFor="video-track-name" className="block text-xs font-medium text-zinc-600 mb-1.5">
+            <label htmlFor="video-track-name" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
               {text.editor.videoTrackNameLabel}
             </label>
             <input
@@ -491,7 +491,7 @@ export function TrackEditorPage({
             />
             {videoAttributes ? (
               <p
-                className="mt-1.5 text-xs text-zinc-500 font-mono truncate"
+                className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono truncate"
                 title={`${text.editor.videoSourceAttributes}: ${videoAttributes}`}
               >
                 {text.editor.videoSourceAttributes}: {videoAttributes}
@@ -500,7 +500,7 @@ export function TrackEditorPage({
           </div>
 
           <div className="min-w-0">
-            <label htmlFor="release-group" className="block text-xs font-medium text-zinc-600 mb-1.5">
+            <label htmlFor="release-group" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
               {text.editor.releaseGroupLabel}
             </label>
             <input
@@ -515,11 +515,11 @@ export function TrackEditorPage({
         </div>
 
         {typeof filenamePreview === 'string' ? (
-          <div className="pt-3 sm:pt-4 border-t border-zinc-100 space-y-1.5 sm:space-y-2">
+          <div className="pt-3 sm:pt-4 border-t border-zinc-100 dark:border-zinc-800 space-y-1.5 sm:space-y-2">
             {onFilenameChange ? (
               <>
                 <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="output-filename" className="text-xs font-medium text-zinc-600">
+                  <label htmlFor="output-filename" className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
                     {text.editor.outputFilename}
                   </label>
                   {filenameEdited && onResetFilename ? (
@@ -537,37 +537,38 @@ export function TrackEditorPage({
                   className={cn(
                     inputBaseClass,
                     'font-mono text-base sm:text-[13px]',
-                    filenameError && 'border-red-400 focus:border-red-500 focus:ring-red-500/15'
+                    filenameError &&
+                      'border-red-400 dark:border-red-500 focus:border-red-500 dark:focus:border-red-400 focus:ring-red-500/15 dark:focus:ring-red-400/20'
                   )}
                 />
                 {filenameEdited ? (
-                  <p className="text-xs text-zinc-400 font-mono break-all">
+                  <p className="text-xs text-zinc-400 dark:text-zinc-500 font-mono break-all">
                     {text.editor.liveFilenamePreview}: {filenamePreview}
                   </p>
                 ) : null}
                 {filenameError ? (
-                  <p className="text-xs text-red-600" role="alert">
+                  <p className="text-xs text-red-600 dark:text-red-400" role="alert">
                     {text.editor.filenameErrors[filenameError]}
                   </p>
                 ) : null}
               </>
             ) : (
               <div className="space-y-1">
-                <span className="block text-xs font-medium text-zinc-600">
+                <span className="block text-xs font-medium text-zinc-600 dark:text-zinc-400">
                   {text.editor.liveFilenamePreview}
                 </span>
-                <p className="font-mono text-xs text-zinc-800 break-all">{filenamePreview}</p>
+                <p className="font-mono text-xs text-zinc-800 dark:text-zinc-200 break-all">{filenamePreview}</p>
               </div>
             )}
           </div>
         ) : null}
       </div>
 
-      <section className="rounded-lg border border-zinc-200/90 bg-white shadow-xs overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-100">
+      <section className="rounded-lg border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-100 dark:border-zinc-800">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-zinc-900">{text.editor.audioHeading}</h2>
-            <span className="inline-flex items-center rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 tabular-nums">
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{text.editor.audioHeading}</h2>
+            <span className="inline-flex items-center rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 tabular-nums">
               {selectedAudioCount} / {draft.audio.length}
             </span>
           </div>
@@ -592,7 +593,7 @@ export function TrackEditorPage({
               aria-label={text.editor.recommendAudio}
               onClick={() => updateAudio(applyRecommendedTrackSelection(draft.audio))}
             >
-              <Sparkles className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+              <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
               <span>{text.editor.recommendButton}</span>
             </Button>
           </div>
@@ -600,11 +601,11 @@ export function TrackEditorPage({
         {renderTrackTable('audio', draft.audio)}
       </section>
 
-      <section className="rounded-lg border border-zinc-200/90 bg-white shadow-xs overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-100">
+      <section className="rounded-lg border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-100 dark:border-zinc-800">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-zinc-900">{text.editor.subtitlesHeading}</h2>
-            <span className="inline-flex items-center rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 tabular-nums">
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{text.editor.subtitlesHeading}</h2>
+            <span className="inline-flex items-center rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 tabular-nums">
               {selectedSubtitlesCount} / {draft.subtitles.length}
             </span>
           </div>
@@ -630,14 +631,14 @@ export function TrackEditorPage({
                 aria-label={text.editor.recommendSubtitles}
                 onClick={() => updateSubtitles(applyRecommendedTrackSelection(draft.subtitles))}
               >
-                <Sparkles className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
                 <span>{text.editor.recommendButton}</span>
               </Button>
             </div>
           ) : null}
         </div>
         {draft.subtitles.length === 0 ? (
-          <p className="px-2.5 sm:px-5 py-4 sm:py-6 text-sm text-zinc-400">{text.editor.noSubtitles}</p>
+          <p className="px-2.5 sm:px-5 py-4 sm:py-6 text-sm text-zinc-400 dark:text-zinc-500">{text.editor.noSubtitles}</p>
         ) : (
           renderTrackTable('subtitles', draft.subtitles)
         )}
