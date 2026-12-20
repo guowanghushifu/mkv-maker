@@ -68,14 +68,29 @@ type videoRow struct {
 }
 
 var (
-	multiSpacePattern       = regexp.MustCompile(`\s{2,}`)
-	playlistPattern         = regexp.MustCompile(`(?i)\b(\d{5}\.MPLS)\b`)
-	resolutionPattern       = regexp.MustCompile(`(?i)\b(\d{3,4}[pi])\b`)
-	bitrateUnitPattern      = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*[km]?bps\b`)
-	timestampRowPattern     = regexp.MustCompile(`^(?:\d+\.\s+)?\d+:\d{2}:\d{2}(?:[.,]\d+)?\b`)
-	techLeadingUnitRe       = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)?\s*(?:kbps|mbps|khz|-bit)\s*)+`)
-	colorSpacePrefixPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:bt|rec)[.\s_-]?$`)
-	releaseMetadataPattern  = regexp.MustCompile(
+	multiSpacePattern    = regexp.MustCompile(`\s{2,}`)
+	playlistPattern      = regexp.MustCompile(`(?i)\b(\d{5}\.MPLS)\b`)
+	resolutionPattern    = regexp.MustCompile(`(?i)\b(\d{3,4}[pi])\b`)
+	bitrateUnitPattern   = regexp.MustCompile(`(?i)\b\d+(?:,\d{3})*(?:\.\d+)?\s*[km]?bps\b`)
+	timestampRowPattern  = regexp.MustCompile(`^(?:\d+\.\s+)?\d+:\d{2}:\d{2}(?:[.,]\d+)?\b`)
+	techLeadingUnitRe    = regexp.MustCompile(`(?i)^(?:(?:\d+(?:,\d{3})*(?:\.\d+)?\s*(?:kbps|mbps|khz|-bit)|dn\s*[+-]?\d+(?:\.\d+)?\s*db)\s*)+`)
+	audioPureTechTokenRe = regexp.MustCompile(
+		`(?i)^(?:` +
+			`\d+(?:,\d{3})*(?:\.\d+)?\s*(?:kbps|mbps|bps|khz|-bit)` +
+			`|dn\s*[+-]?\d+(?:\.\d+)?\s*db` +
+			`|\d+\.\d+(?:\+\d+\s*objects?)?(?:-ex)?` +
+			`|(?:mono|stereo)` +
+			`)$`,
+	)
+	subtitleLeadingBitrateRe     = regexp.MustCompile(`(?i)^\d+(?:,\d{3})*(?:\.\d+)?\s*[km]?bps\b`)
+	subtitleLeadingDimRe         = regexp.MustCompile(`(?i)^(?:0\s*[x×]\s*0|\d{3,4}\s*[x×]\s*\d{3,4})\b`)
+	subtitleLeadingResSlashRe    = regexp.MustCompile(`(?i)^\d{3,4}[pi]\s*(?:/|$)`)
+	subtitleLeadingFPSRe         = regexp.MustCompile(`(?i)^\d+(?:\.\d+)?\s*fps\b`)
+	subtitleLeadingCaptionsRe    = regexp.MustCompile(`(?i)^(?:\d+(?:,\d{3})*|no)\s+captions?\b`)
+	subtitleLeadingForcedCountRe = regexp.MustCompile(`(?i)^(?:\d+(?:,\d{3})*|no)\s+forced(?:\s+captions?)?\b`)
+	subtitleLeadingForcedParenRe = regexp.MustCompile(`(?i)^[(（]\s*(?:(?:\d+(?:,\d{3})*|no)\s+forced(?:\s+captions?)?|(?:\d+(?:,\d{3})*|no)\s+captions?)\s*[)）]`)
+	colorSpacePrefixPattern      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:bt|rec)[.\s_-]?$`)
+	releaseMetadataPattern       = regexp.MustCompile(
 		`(?i)(?:^|[^A-Za-z0-9])(` +
 			`2160p|1080[pi]|720p|576[pi]|480[pi]|4k|` +
 			`uhd|blu-?ray|bd-?remux|remux|bdmv|bdiso|bdrip|brrip|bd(?:25|50|66|100)|uhd(?:25|50|66|100)|web-?dl|webrip|hdtv|dvdrip|dvdremux|` +
@@ -372,9 +387,19 @@ func parseAudioTableRow(line string) (audioRow, bool) {
 	}
 	if len(columns) >= 5 {
 		row.Description = strings.TrimSpace(strings.Join(columns[3:], " "))
-		candidate := strings.TrimSpace(strings.Join(columns[4:], " "))
-		if !containsBitrateUnit(candidate) && !looksLikeTechnicalAudioSpec(candidate) {
-			row.Annotation = trimDescriptiveSegment(candidate)
+		start := len(columns)
+		for i := len(columns) - 1; i >= 4; i-- {
+			col := strings.TrimSpace(columns[i])
+			if containsBitrateUnit(col) || looksLikeTechnicalAudioSpec(col) {
+				break
+			}
+			start = i
+		}
+		if start < len(columns) {
+			candidate := strings.TrimSpace(strings.Join(columns[start:], " "))
+			if !containsBitrateUnit(candidate) && !looksLikeTechnicalAudioSpec(candidate) {
+				row.Annotation = trimDescriptiveSegment(candidate)
+			}
 		}
 	} else if len(columns) > 3 {
 		row.Description = strings.TrimSpace(strings.Join(columns[3:], " "))
@@ -495,6 +520,30 @@ func looksLikeTechnicalAudioSpec(value string) bool {
 		(strings.Contains(upper, "CORE:") || strings.Contains(upper, "EMBEDDED:") || containsBitrateUnit(trimmed)) {
 		return true
 	}
+	if strings.Contains(upper, "CORE:") || strings.Contains(upper, "EMBEDDED:") {
+		closeIdx := strings.LastIndex(trimmed, ")")
+		if closeIdx < 0 || strings.TrimSpace(trimmed[closeIdx+1:]) == "" {
+			return true
+		}
+	}
+	segments := strings.Split(trimmed, "/")
+	hasSegment := false
+	allPureTech := true
+	for _, seg := range segments {
+		seg = strings.TrimSpace(seg)
+		seg = strings.TrimSpace(strings.Trim(seg, "()"))
+		if seg == "" {
+			continue
+		}
+		hasSegment = true
+		if !audioPureTechTokenRe.MatchString(seg) {
+			allPureTech = false
+			break
+		}
+	}
+	if hasSegment && allPureTech {
+		return true
+	}
 	return containsBitrateUnit(trimmed) && !hasDescriptiveContent(trimmed)
 }
 
@@ -510,10 +559,10 @@ func buildAudioLabel(row audioRow) string {
 }
 
 func buildSubtitleLabel(row subtitleRow) string {
-	desc := strings.TrimSpace(row.Description)
+	desc := cleanSubtitleDescription(row.Description)
 	if desc != "" {
 		if containsBitrateUnit(desc) {
-			if suffix := extractDescriptiveSuffix(desc); suffix != "" {
+			if suffix := cleanSubtitleDescription(extractDescriptiveSuffix(desc)); suffix != "" {
 				return suffix
 			}
 		} else {
@@ -523,7 +572,46 @@ func buildSubtitleLabel(row subtitleRow) string {
 	if row.Language != "" {
 		return strings.TrimSpace(row.Language)
 	}
-	return desc
+	return ""
+}
+
+func cleanSubtitleDescription(description string) string {
+	remaining := strings.TrimSpace(description)
+	for remaining != "" {
+		next, ok := stripLeadingSubtitleTechToken(remaining)
+		if !ok {
+			break
+		}
+		remaining = strings.TrimSpace(next)
+		switch {
+		case strings.HasPrefix(remaining, "/"):
+			remaining = strings.TrimSpace(remaining[1:])
+		case strings.HasPrefix(remaining, ","):
+			remaining = strings.TrimSpace(remaining[1:])
+		case strings.HasPrefix(remaining, "|"):
+			remaining = strings.TrimSpace(remaining[1:])
+		case strings.HasPrefix(remaining, "- "):
+			remaining = strings.TrimSpace(remaining[2:])
+		}
+	}
+	return remaining
+}
+
+func stripLeadingSubtitleTechToken(s string) (string, bool) {
+	for _, re := range []*regexp.Regexp{
+		subtitleLeadingBitrateRe,
+		subtitleLeadingDimRe,
+		subtitleLeadingResSlashRe,
+		subtitleLeadingFPSRe,
+		subtitleLeadingCaptionsRe,
+		subtitleLeadingForcedCountRe,
+		subtitleLeadingForcedParenRe,
+	} {
+		if loc := re.FindStringIndex(s); loc != nil && loc[0] == 0 {
+			return s[loc[1]:], true
+		}
+	}
+	return s, false
 }
 
 func extractTrackDescriptionFromBitrateColumn(value string) string {

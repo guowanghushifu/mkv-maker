@@ -719,3 +719,341 @@ MPEG-H HEVC Video       60000 kbps          2160p / 23.976 fps / 16:9 / Main 10 
 	}
 }
 
+func TestParseBDInfo08xTenetReportStripsTechnicalSubtitleMetadata(t *testing.T) {
+	raw := `DISC INFO:
+Disc Title:    Tenet
+Disc Label:   Tenet_2020_ULTRA_HD@X-MAN
+Disc Size:      79,893,785,433 bytes
+Protection:     AACS2
+Extras:         Ultra HD, BD-Java
+BDInfo:         0.8.0.1b
+
+PLAYLIST REPORT:
+
+Name:           00450.MPLS
+Length:         02:30:10.001 (h:m:s.ms)
+Size:           78,922,973,184 bytes
+Total Bitrate:  70.08 Mbps
+
+VIDEO:
+
+Codec                              Bitrate              Description    
+---------------                   -------------          -----------    
+MPEG-H HEVC Video       57,450 kbps         2160p / 23.976 fps / 16:9 / Main 10 @ Level 5.1 @ High / 4:2:0 / 10 bits / HDR10 / Limited Range / BT.2020 / PQ / BT.2020 non-constant / Mastering display color primaries: Display P3 / Mastering display luminance: min: 0.0050 cd/m2, max: 4000.0000 cd/m2 / Maximum Content Light Level: 349 cd / m2 / Maximum Frame-Average Light Level: 86 cd/m2
+
+AUDIO:
+
+Codec                                  Language         Bitrate        Description    
+---------------                       -------------       -------------     -----------    
+DTS-HD Master Audio             English          4036 kbps      5.1 / 48 kHz /  4036 kbps / 24-bit (DTS Core: 5.1 / 48 kHz /  1509 kbps / 24-bit)
+Dolby Digital Audio                 English           640 kbps       5.1 / 48 kHz /   640 kbps / DN -27dB
+DTS-HD Master Audio             Chinese         4032 kbps      5.1 / 48 kHz /  4032 kbps / 24-bit (DTS Core: 5.1 / 48 kHz /  1509 kbps / 24-bit) 长译国配
+
+SUBTITLES:
+
+Codec                                Language         Bitrate         Description    
+---------------                      -------------      -------------      -----------    
+Presentation Graphics             English         35.64 kbps      1920x1080 / 2137 Captions
+Presentation Graphics             Chinese        29.36 kbps      1920x1080 / 1675 Captions 繁体中文
+Presentation Graphics             Chinese        31.19 kbps      1920x1080 / 1760 Captions 简体中文
+Presentation Graphics             Chinese        29.26 kbps      1920x1080 / 1820 Captions 粤语繁体
+Presentation Graphics             Chinese      120.72 kbps       1920x1080 / 10202 Captions (1568 Forced Captions) 国配简体特效（对应长译）
+Presentation Graphics             Chinese      150.99 kbps       1920x1080 / 9226 Captions (3862 Forced Captions) 简英双语特效（对应原声）
+
+FILES:
+
+Name            Time In         Length          Size            Total Bitrate  
+--------------- -------------   -------------   -------------   -------------  
+00003.M2TS      0:00:00.000     2:30:10.001     78,922,973,184  70,076 kbps  `
+
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	if parsed.PlaylistName != "00450.MPLS" {
+		t.Fatalf("PlaylistName = %q, want %q", parsed.PlaylistName, "00450.MPLS")
+	}
+	if parsed.DiscTitle != "Tenet" {
+		t.Fatalf("DiscTitle = %q, want %q", parsed.DiscTitle, "Tenet")
+	}
+	if parsed.Duration != "02:30:10.001 (h:m:s.ms)" {
+		t.Fatalf("Duration = %q, want %q", parsed.Duration, "02:30:10.001 (h:m:s.ms)")
+	}
+	if parsed.Video.Codec != "HEVC" || parsed.Video.Resolution != "2160p" || parsed.Video.HDRType != "HDR" || parsed.Video.Name != "HEVC / 2160p / HDR" || parsed.DVMergeEnabled {
+		t.Fatalf("unexpected Video=%+v DVMergeEnabled=%v", parsed.Video, parsed.DVMergeEnabled)
+	}
+
+	wantAudioLabels := []string{"English DTS-HD Master Audio", "English Dolby Digital Audio", "长译国配"}
+	if !reflect.DeepEqual(parsed.AudioLabels, wantAudioLabels) {
+		t.Fatalf("AudioLabels = %+v, want %+v", parsed.AudioLabels, wantAudioLabels)
+	}
+	wantAudioLangs := []string{"English", "English", "Chinese"}
+	if !reflect.DeepEqual(parsed.AudioLanguages, wantAudioLangs) {
+		t.Fatalf("AudioLanguages = %+v, want %+v", parsed.AudioLanguages, wantAudioLangs)
+	}
+	wantAudioCodecs := []string{"DTS-HD.MA", "DD", "DTS-HD.MA"}
+	if !reflect.DeepEqual(parsed.AudioCodecs, wantAudioCodecs) {
+		t.Fatalf("AudioCodecs = %+v, want %+v", parsed.AudioCodecs, wantAudioCodecs)
+	}
+	wantAudioChannels := []string{"5.1", "5.1", "5.1"}
+	if !reflect.DeepEqual(parsed.AudioChannels, wantAudioChannels) {
+		t.Fatalf("AudioChannels = %+v, want %+v", parsed.AudioChannels, wantAudioChannels)
+	}
+
+	wantSubLabels := []string{
+		"English",
+		"繁体中文",
+		"简体中文",
+		"粤语繁体",
+		"国配简体特效（对应长译）",
+		"简英双语特效（对应原声）",
+	}
+	if !reflect.DeepEqual(parsed.SubtitleLabels, wantSubLabels) {
+		t.Fatalf("SubtitleLabels = %+v, want %+v", parsed.SubtitleLabels, wantSubLabels)
+	}
+	wantSubLangs := []string{"English", "Chinese", "Chinese", "Chinese", "Chinese", "Chinese"}
+	if !reflect.DeepEqual(parsed.SubtitleLanguages, wantSubLangs) {
+		t.Fatalf("SubtitleLanguages = %+v, want %+v", parsed.SubtitleLanguages, wantSubLangs)
+	}
+}
+
+func TestParseSubtitle08xMetadataVariantsAndLabelPreservation(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		wantLabel string
+		wantLang  string
+	}{
+		{
+			name: "tech only dimensions and captions",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         35.64 kbps      1920x1080 / 2137 Captions`,
+			wantLabel: "English",
+			wantLang:  "English",
+		},
+		{
+			name: "tech only singular caption",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         1.20 kbps       1920x1080 / 1 Caption`,
+			wantLabel: "English",
+			wantLang:  "English",
+		},
+		{
+			name: "tech only zero dimensions and captions",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         0.00 kbps       0x0 / 0 Captions`,
+			wantLabel: "English",
+			wantLang:  "English",
+		},
+		{
+			name: "tech only captions and forced captions",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           French          5.12 kbps       1920x1080 / 120 Captions (120 Forced Captions)`,
+			wantLabel: "French",
+			wantLang:  "French",
+		},
+		{
+			name: "tech only comma formatted captions and forced count",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Chinese         120.72 kbps     1920x1080 / 10,202 Captions (1,568 Forced)`,
+			wantLabel: "Chinese",
+			wantLang:  "Chinese",
+		},
+		{
+			name: "tech only fps and captions",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           German          18.50 kbps      1920x1080 / 23.976 fps / 500 Captions`,
+			wantLabel: "German",
+			wantLang:  "German",
+		},
+		{
+			name: "tech only no captions",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Spanish         0.10 kbps       1920x1080 / No Captions`,
+			wantLabel: "Spanish",
+			wantLang:  "Spanish",
+		},
+		{
+			name: "tech only 1080p and captions",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Japanese        12.00 kbps      1080p / 500 Captions`,
+			wantLabel: "Japanese",
+			wantLang:  "Japanese",
+		},
+		{
+			name: "tech prefix slash custom label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Chinese         29.36 kbps      1920x1080 / 1675 Captions / 繁体中文`,
+			wantLabel: "繁体中文",
+			wantLang:  "Chinese",
+		},
+		{
+			name: "tech prefix forced captions followed by Forced label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         4.50 kbps       1920x1080 / 15 Captions (15 Forced Captions) Forced`,
+			wantLabel: "Forced",
+			wantLang:  "English",
+		},
+		{
+			name: "tech prefix followed by SDH label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         35.64 kbps      1920x1080 / 2137 Captions SDH`,
+			wantLabel: "SDH",
+			wantLang:  "English",
+		},
+		{
+			name: "tech prefix dash custom label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Chinese         31.19 kbps      1920x1080 / 1675 Captions - 简体中文`,
+			wantLabel: "简体中文",
+			wantLang:  "Chinese",
+		},
+		{
+			name: "single space after bitrate before tech prefix",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Chinese         31.19 kbps 1920x1080 / 1760 Captions 简体中文`,
+			wantLabel: "简体中文",
+			wantLang:  "Chinese",
+		},
+		{
+			name: "inline subtitle row with bitrate and 0.8x tech prefix",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLE: Chinese / 31.19 kbps / 1920x1080 / 1760 Captions 简体中文`,
+			wantLabel: "简体中文",
+			wantLang:  "Chinese",
+		},
+		{
+			name: "preserve Forced label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         4.50 kbps       Forced`,
+			wantLabel: "Forced",
+			wantLang:  "English",
+		},
+		{
+			name: "preserve English (Forced) label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         4.50 kbps       English (Forced)`,
+			wantLabel: "English (Forced)",
+			wantLang:  "English",
+		},
+		{
+			name: "preserve English (SDH) label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           English         35.64 kbps      English (SDH)`,
+			wantLabel: "English (SDH)",
+			wantLang:  "English",
+		},
+		{
+			name: "preserve 1080p custom Chinese label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Chinese         31.19 kbps      1080p特效字幕`,
+			wantLabel: "1080p特效字幕",
+			wantLang:  "Chinese",
+		},
+		{
+			name: "preserve slash separated custom label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Chinese         31.19 kbps      简体 / 英文`,
+			wantLabel: "简体 / 英文",
+			wantLang:  "Chinese",
+		},
+		{
+			name: "preserve bracketed custom label",
+			raw: `PLAYLIST: 00450.MPLS
+SUBTITLES:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Presentation Graphics           Chinese         31.19 kbps      [特效]简体`,
+			wantLabel: "[特效]简体",
+			wantLang:  "Chinese",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := Parse(tc.raw)
+			if err != nil {
+				t.Fatalf("Parse returned error: %v", err)
+			}
+			if !reflect.DeepEqual(parsed.SubtitleLabels, []string{tc.wantLabel}) {
+				t.Fatalf("SubtitleLabels = %+v, want [%q]", parsed.SubtitleLabels, tc.wantLabel)
+			}
+			if !reflect.DeepEqual(parsed.SubtitleLanguages, []string{tc.wantLang}) {
+				t.Fatalf("SubtitleLanguages = %+v, want [%q]", parsed.SubtitleLanguages, tc.wantLang)
+			}
+		})
+	}
+}
+
+func TestParseAudioDialnormAndPaddedBitrateEdgeCases(t *testing.T) {
+	raw := `PLAYLIST: 00450.MPLS
+AUDIO:
+Codec                           Language        Bitrate         Description
+-----                           --------        -------         -----------
+Dolby Digital Audio             Chinese         640 kbps        5.1 / 48 kHz /   640 kbps / DN -27dB 长译国配
+Dolby Digital Audio             English         640 kbps        5.1 / 48 kHz /   640 kbps /   DN -27dB
+DTS-HD Master Audio             English         4036 kbps       5.1 / 48 kHz /  4036 kbps / 24-bit (DTS Core: 5.1 / 48 kHz /  1509 kbps / 24-bit)  DTS:X MA`
+
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	wantLabels := []string{"长译国配", "English Dolby Digital Audio", "DTS:X MA"}
+	if !reflect.DeepEqual(parsed.AudioLabels, wantLabels) {
+		t.Fatalf("AudioLabels = %+v, want %+v", parsed.AudioLabels, wantLabels)
+	}
+}
