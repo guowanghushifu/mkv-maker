@@ -162,7 +162,7 @@ describe('TrackEditorPage', () => {
     expect(screen.getByRole('heading', { name: /track editor/i })).toBeInTheDocument();
     expect(screen.getByLabelText(/^title$/i)).toHaveAttribute('placeholder', 'Nightcrawler.2014');
     expect(screen.getByLabelText(/video track name/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/release group/i)).toHaveAttribute('placeholder', 'CHD');
+    expect(screen.getByLabelText(/release group/i)).toHaveAttribute('placeholder', 'ROBOT');
     expect(screen.getByLabelText(/output filename/i)).toHaveValue('Demo.Title.2160p.DV.mkv');
   });
 
