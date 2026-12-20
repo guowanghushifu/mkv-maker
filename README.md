@@ -2,6 +2,14 @@
 
 `mkv-remux-web` 是一个从蓝光盘 Remux 视频到 mkv 的 Web 工具。支持输入 **BDMV 目录** 和 `ISO 光盘`。
 
+## 界面预览
+
+| 1. 扫描片源 | 2. 粘贴 BDInfo |
+| :---: | :---: |
+| ![扫描片源](docs/images/01-scan.png) | ![粘贴 BDInfo](docs/images/02-bdinfo.png) |
+| **3. 轨道编辑** | **4. 确认与执行** |
+| ![轨道编辑](docs/images/03-tracks.png) | ![确认与执行](docs/images/04-remux.png) |
+
 # 注意事项
 - 必须提供 **BDInfo 文本** 来判断播放列表和音轨、字幕轨道名称。
 - 本软件使用了Makemkv来处理蓝光盘，但Makemkv隔段时间就会更新版本，老版本会过期，[Beta key](https://forum.makemkv.com/forum/viewtopic.php?t=1053)也会过期，二者之一过期，Makemkv就无法正常工作；规避方法就是把系统日期改到过期之前。
